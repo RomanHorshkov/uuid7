@@ -45,7 +45,7 @@ ECSS package (category D; documented and self-verified, not independently review
 
 ## Release process
 
-Releases are tag-driven. Today the release line is `together` (master waits for the owner): a release is built twice to one hash in kyr-build's noble build root, tagged `v<VERSION>`, and pinned by sha256 in its consumers' `deps.txt`; no GitHub release is published for the current version (1.1.4). The flow below is the CI path that publishes one.
+Releases are tag-driven. Today the release line is `together` (master waits for the owner): a release is built twice to one hash in kyr-build's noble build root, tagged `v<VERSION>`, and pinned by sha256 in its consumers' `deps.txt`; no GitHub release is published for the current version (1.1.5). The flow below is the CI path that publishes one.
 
 ### Release flow
 
@@ -179,3 +179,5 @@ Build from a clean clone: `./utils/deps.sh sysroot && eval "$(./utils/deps.sh en
 ABI: `abi/layout.txt` is the committed public ABI of `app/uuid7.h` (layouts, enumerator values, callbacks, function signatures, numeric constants), checked by kyr-build's gate through `utils/check_abi.sh` (pipeline stages `abi` and `abi-exports`): a changed line needs a raised major, a new public name a raised minor, and `libuuid7.so` exports exactly the declared functions as `<name>@@UUID7_<major>` (`utils/uuid7.map`); `utils/uuid7_project.sh` says what is public. Debs through kyr-build's `lib/deb.sh` (`X-Kyr-Tier`, byte-reproducible). Diagram: `docs/diagrams/abi_exports.puml`.
 
 Legacy names: the pipeline's legacy-names stage (the pinned kyr-build 3.2.0's `check_legacy_names.sh` and patterns) refuses a pre-kyr name in the tracked text; `legacy_names.allow` fences history only.
+
+History: 1.1.4 builds through the kyr-build 2.1.0 wrappers, the library unchanged. 1.1.5 takes the base CODE (CODE-1, checked by kyr-build 3.2.0's `kyr_code_style.sh` in the pipeline's stage `code-style`, mode gate) and gives `app/uuid7_test.h` its banner sections; the library's code and ABI are unchanged.
