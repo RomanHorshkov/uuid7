@@ -8,6 +8,8 @@ UUID7 — Compact C implementation of UUIDv7 ===================================
 [![Stress Suite](https://img.shields.io/badge/stress-single--thread%20%2B%20multi--thread-0a7a3e)](tests/stress/)
 [![License](https://img.shields.io/github/license/RomanHorshkov/UUID7)](LICENSE)
 
+Built on: CODE CODE-1 (C coding rules), checked by ./utils/kyr_code_style.sh
+
 Overview
 
 This repository contains a small, standalone C implementation of UUIDv7 (time-ordered UUIDs). It builds both static and shared libraries and ships a heavy integration test suite with coverage reports.
@@ -176,4 +178,4 @@ Build from a clean clone: `./utils/deps.sh sysroot && eval "$(./utils/deps.sh en
 
 ABI: `abi/layout.txt` is the committed public ABI of `app/uuid7.h` (layouts, enumerator values, callbacks, function signatures, numeric constants), checked by kyr-build's gate through `utils/check_abi.sh` (pipeline stages `abi` and `abi-exports`): a changed line needs a raised major, a new public name a raised minor, and `libuuid7.so` exports exactly the declared functions as `<name>@@UUID7_<major>` (`utils/uuid7.map`); `utils/uuid7_project.sh` says what is public. Debs through kyr-build's `lib/deb.sh` (`X-Kyr-Tier`, byte-reproducible). Diagram: `docs/diagrams/abi_exports.puml`.
 
-Legacy names: the pipeline's legacy-names stage (the pinned kyr-build 3.1.1's `check_legacy_names.sh` and patterns) refuses a pre-kyr name in the tracked text; `legacy_names.allow` fences history only.
+Legacy names: the pipeline's legacy-names stage (the pinned kyr-build 3.2.0's `check_legacy_names.sh` and patterns) refuses a pre-kyr name in the tracked text; `legacy_names.allow` fences history only.
