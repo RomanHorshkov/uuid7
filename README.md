@@ -45,57 +45,42 @@ ECSS package (category D; documented and self-verified, not independently review
 
 ## Release process
 
-Releases are tag-driven. Today the release line is `together` (master waits for the owner): a release is built twice to one hash in kyr-build's noble build root, tagged `v<VERSION>`, and pinned by sha256 in its consumers' `deps.txt`; no GitHub release is published for the current version (1.1.5). The flow below is the CI path that publishes one.
+Releases come from the release train; CI verifies them and publishes nothing. The release line is `together`, fast-forwarded
+into `master`. Per version:
 
-### Release flow
-
-1. Make sure the branch you want to release is green locally. Run:
+1. `./utils/run_pipeline.sh` green on the release commit, `VERSION` bumped.
+2. Two clean clones of that commit, each `./utils/deps.sh sysroot`, then
+   `build/sysroot/share/kyr-build/build_root.sh enter --offline -- ./utils/build_deb.sh` (kyr-build's pinned noble build root):
+   `SHA256SUMS` and every `.buildinfo` must be equal.
+3. A draft GitHub release `v<VERSION>` at that commit with both debs, one `.buildinfo` per deb and `SHA256SUMS`, downloaded back
+   and checked.
+4. The SSH-signed annotated tag at that commit, pushed alone; GitHub's ref must be the tag object:
    ```sh
-   ./utils/run_pipeline.sh
+   git tag -s v<VERSION> -m "uuid7 <VERSION>" <commit>
+   git push origin refs/tags/v<VERSION>
    ```
+5. The draft published (`gh release edit v<VERSION> --draft=false --verify-tag`), every asset downloaded again and checked.
 
-2. Bump `VERSION` if the release version changed.
-
-3. Merge the release candidate branch into `master`.
-
-4. Update local `master`:
-   ```sh
-   git checkout master
-   git pull --ff-only origin master
-   ```
-
-5. Create an annotated tag that matches `VERSION`. Example for `VERSION=2.0.0`:
-   ```sh
-   git tag -a v2.0.0 -m "UUID7 v2.0.0"
-   ```
-
-6. Push `master`, then push the tag:
-   ```sh
-   git push origin master
-   git push origin v2.0.0
-   ```
-
-7. GitHub Actions `release.yml` will:
-   - rebuild the libraries
-   - build the Debian package
-   - assemble a release tarball
-   - generate `SHA256SUMS`
-   - publish a GitHub Release with the artifacts attached
+On the tag, `release.yml` runs the full Quality gate, then cicd's `c-release.yml@v2.3.3` verifies the published release: the tag
+equals `v<VERSION>`, and every asset but `SHA256SUMS` and the `.buildinfo` files is in `SHA256SUMS` at its hash. It waits up to
+about 30 minutes for the publication and fails when the release is still missing (a train publishes before it tags). Run by hand
+(`workflow_dispatch`), it builds the debs twice on two runners and compares every hash, publishing nothing. The consumers pin
+each deb by sha256 in their `deps.txt`.
 
 ### Important rules
 
 - The tag must match `VERSION` exactly. If `VERSION` is `2.0.0`, the tag must be `v2.0.0`.
-- Release tags should always be annotated tags, not lightweight tags.
-- Do not tag from a branch that is not the exact code you want on `master`.
+- Release tags are SSH-signed annotated tags, never lightweight; a pushed tag is never moved, deleted or recreated.
+- Tag only the commit both builds came from (the `.buildinfo` files' `Git-Commit`).
 
 ### Published release artifacts
 
 Each GitHub Release publishes:
 
-- `uuid7-<version>-linux-x86_64.tar.gz`
 - `libuuid7_<version>_<arch>.deb` — runtime: `libuuid7.so.<version>` + soname symlink
 - `libuuid7-dev_<version>_<arch>.deb` — development: `uuid7.h`, `libuuid7.a`, `libuuid7.so` linker symlink; depends on `libuuid7 (= <version>)`. Both replace the former `uuid7` package.
-- `SHA256SUMS`
+- one `.buildinfo` per deb (the build's record: commit, build root, toolchain, inputs)
+- `SHA256SUMS` (the debs)
 
 Testing (heavy + coverage)
 
