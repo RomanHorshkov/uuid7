@@ -7,6 +7,7 @@ UUID7_1 {
     uuid7_gen;
     uuid7_init;
     uuid7_raise_floor;
+    uuid7_raise_floor_within;
     uuid7_set_rng_func;
     uuid7_test_*;   /* the test hooks: compiled only with -DUUID7_TESTING (ENABLE_TEST_HOOKS=1), never in a release */
   local:

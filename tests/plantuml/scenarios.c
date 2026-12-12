@@ -246,7 +246,8 @@ static void sd_restart_with_floor(void** state)
 }
 
 /**
- * @brief A poisoned floor is refused with -4; borrowing time stops at UUID7_MAX_AHEAD_MS with -3 until the clock catches up.
+ * @brief A poisoned floor (more than a day ahead) is refused with -4; borrowing time stops at UUID7_MAX_AHEAD_MS with -3 until the clock
+ * catches up.
  *
  * @verifies UUID7-SRS-041 UUID7-SRS-017
  */
@@ -257,9 +258,10 @@ static void sd_abuse_bounds(void** state)
     assert_int_equal(PUML_SET_RNG(puml_rng), 0);
 
     uint8_t floor_id[UUID7_SIZE_BYTES];
-    sd_floor(floor_id, SD_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS + 1u, 0u);
+    sd_floor(floor_id, SD_T0_MS + (uint64_t)UUID7_FLOOR_MAX_AHEAD_MS + 1u, 0u);
     assert_int_equal(PUML_RAISE_FLOOR(floor_id), -4);
-    PUML_NOTE("L", "dated beyond now + UUID7_MAX_AHEAD_MS (%u ms):\nrefused, state untouched", (unsigned)UUID7_MAX_AHEAD_MS);
+    PUML_NOTE("L", "dated beyond now + UUID7_FLOOR_MAX_AHEAD_MS (%u ms, a day):\nrefused, state untouched",
+              (unsigned)UUID7_FLOOR_MAX_AHEAD_MS);
 
     puml_line("C -> L : <<test seam>> uuid7_test_set_state(ms=%llu, seq=4094)", (unsigned long long)(SD_T0_MS + UUID7_MAX_AHEAD_MS));
     assert_int_equal(uuid7_test_set_state(SD_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 4094u), 0);

@@ -69,6 +69,20 @@
 #    define UUID7_MAX_AHEAD_MS 10000u
 #endif
 
+/**
+ * @brief How far (milliseconds) a floor imported by uuid7_init() or uuid7_raise_floor() may lie ahead of the reference: 24 hours.
+ *
+ * A stored identifier dated ahead of the clock at start is what a restart on a clock that is behind looks like: a wall clock stepped
+ * back while the process ran (its ids ran ahead of the wall by the step), a real-time clock kept in local time (one or two hours in
+ * Europe), a host restored or resumed behind. Such a start must go on with the floor taken; a floor more than a day ahead is a
+ * poisoned import or a clock that ran away, refused with -4. Fixed, not a build setting (UUID7-SRS-122): a consumer that wants another
+ * bound passes its own to uuid7_raise_floor_within().
+ *
+ * @ingroup uuid7_cmp_api
+ * @satisfies UUID7-IF-001 UUID7-SRS-017
+ */
+#define UUID7_FLOOR_MAX_AHEAD_MS 86400000u
+
 /*****************************************************************************************************************************************
  * PUBLIC STRUCTURED VARIABLES
  *****************************************************************************************************************************************
@@ -120,8 +134,8 @@ typedef int (*uuid7_rng_function_t)(void* buf, size_t n);
  * @return 0 on success.
  * @return -2 if @p last_gen_uuid7 does not encode UUID version 7.
  * @return -3 if @p last_gen_uuid7 does not encode the RFC variant bits.
- * @return -4 if @p last_gen_uuid7 is dated more than UUID7_MAX_AHEAD_MS past the wall clock (a poisoned or future-dated id) — the
- *         floor is NOT raised.
+ * @return -4 if @p last_gen_uuid7 is dated more than UUID7_FLOOR_MAX_AHEAD_MS past the reference (at a start, the wall clock): a
+ *         poisoned or future-dated id — the floor is NOT raised.
  *
  * @ingroup uuid7_cmp_import
  * @satisfies UUID7-IF-004 UUID7-SRS-016 UUID7-SRS-017 UUID7-SRS-020
@@ -136,17 +150,41 @@ int uuid7_init(uuid7_rng_function_t fn, const void* last_gen_uuid7);
  * already persisted, so time-ordered DBI appends stay sequential across restarts, snapshot restores, and clock rollbacks.
  * Raise-only: an older floor never rewinds a newer in-process state.
  *
- * A floor dated more than UUID7_MAX_AHEAD_MS past the wall clock is refused: a stored id can only come from this generator or from an
- * import path, and a future-dated one is either a poisoned import or a clock that ran away — both must be a loud error at boot, never
- * a generator that dates everything after it in the future.
+ * uuid7_raise_floor_within() with UUID7_FLOOR_MAX_AHEAD_MS: a floor up to a day ahead of the reference is taken (a restart on a clock
+ * that is behind goes on); one dated further is refused: a stored id can only come from this generator or from an import path, and one
+ * dated more than a day ahead is a poisoned import or a clock that ran away — a loud error at boot, never a generator that dates
+ * everything after it in the future.
  *
  * @param[in] last_uuid7 A valid 16-byte UUIDv7 (typically the max stored key).
- * @return 0 on success; -1 if NULL; -2/-3 if not a version-7 / RFC-variant UUID; -4 if dated beyond `now + UUID7_MAX_AHEAD_MS`.
+ * @return 0 on success; -1 if NULL; -2/-3 if not a version-7 / RFC-variant UUID; -4 if dated beyond the reference +
+ *         UUID7_FLOOR_MAX_AHEAD_MS.
  *
  * @ingroup uuid7_cmp_import
  * @satisfies UUID7-IF-005 UUID7-SRS-016 UUID7-SRS-017 UUID7-SRS-100
  */
 int uuid7_raise_floor(const void* last_uuid7);
+
+/**
+ * @brief Raise the monotonic floor from a persisted UUIDv7 dated at most @p max_ahead_ms ahead of the reference, and say how far ahead.
+ *
+ * uuid7_raise_floor() with the bound as an argument, for a consumer that keeps it as a setting, and the figure it logs: the library
+ * logs nothing. The reference is the one uuid7_gen() bounds against; at a process start, before any identifier, it is the wall clock.
+ * An accepted floor ahead of the reference also moves the reference to it (the floor's millisecond plus the CLOCK_MONOTONIC time
+ * elapsed from now on), so the identifiers after it are bounded from the floor and real time, not from a wall clock that is behind:
+ * a restart on a clock an hour behind the store writes on, its identifiers dated after the floor until the wall clock catches up.
+ * When the wall clock cannot be read the floor is taken without a bound and moves nothing else, as uuid7_raise_floor() does.
+ *
+ * @param[in]  last_uuid7   A valid 16-byte UUIDv7 (typically the max stored key).
+ * @param[in]  max_ahead_ms How far, in milliseconds, the floor may lie ahead of the reference.
+ * @param[out] ahead_ms     Optional (NULL: not wanted). On success, how far the floor lies ahead of the reference, 0 when it does not.
+ *                          Not written when the call fails.
+ * @return 0 on success; -1 if @p last_uuid7 is NULL; -2/-3 if not a version-7 / RFC-variant UUID; -4 if dated beyond the reference +
+ *         @p max_ahead_ms. A failed call changes nothing.
+ *
+ * @ingroup uuid7_cmp_import
+ * @satisfies UUID7-IF-005 UUID7-SRS-016 UUID7-SRS-017 UUID7-SRS-100
+ */
+int uuid7_raise_floor_within(const void* last_uuid7, uint64_t max_ahead_ms, uint64_t* ahead_ms);
 
 /**
  * @brief Number of clock_gettime() failures observed since process start.

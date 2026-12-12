@@ -952,12 +952,13 @@ static void test_gen_refuses_beyond_ahead_bound(void** state)
 }
 
 /**
- * @brief A persisted id dated more than UUID7_MAX_AHEAD_MS past the wall clock is refused.
+ * @brief A persisted id dated more than UUID7_FLOOR_MAX_AHEAD_MS past the wall clock is refused.
  *
  * Such an id is a poisoned import (or a runaway clock): uuid7_raise_floor() and uuid7_init() must refuse it with -4 and leave the generator
- * exactly where it was. The 48-bit maximum timestamp is the canonical poison value.
+ * exactly where it was, and so must uuid7_raise_floor_within() past the bound it is given. The 48-bit maximum timestamp is the
+ * canonical poison value.
  *
- * @verifies UUID7-SRS-017
+ * @verifies UUID7-SRS-017 UUID7-SRS-100
  */
 static void test_raise_floor_refuses_far_future(void** state)
 {
@@ -968,11 +969,16 @@ static void test_raise_floor_refuses_far_future(void** state)
     uuid7_test_set_time_fn(fake_time_now);
 
     uint8_t poison[UUID7_SIZE_BYTES];
-    build_valid_uuid7(poison, 1000u + (uint64_t)UUID7_MAX_AHEAD_MS + 1u, 0u); /* one past the bound */
+    build_valid_uuid7(poison, 1000u + (uint64_t)UUID7_FLOOR_MAX_AHEAD_MS + 1u, 0u); /* one past the floor's bound */
     assert_int_equal(uuid7_raise_floor(poison), -4);
     assert_int_equal(uuid7_init(NULL, poison), -4);
 
-    build_valid_uuid7(poison, UINT64_C(0xFFFFFFFFFFFF), 0x0FFFu); /* 48-bit maximum      */
+    uint64_t ahead = 0xDEADu;
+    build_valid_uuid7(poison, 1000u + (uint64_t)UUID7_MAX_AHEAD_MS + 1u, 0u); /* one past a bound of ten seconds, given */
+    assert_int_equal(uuid7_raise_floor_within(poison, (uint64_t)UUID7_MAX_AHEAD_MS, &ahead), -4);
+    assert_int_equal(ahead, 0xDEADu);                                         /* not written on a failure */
+
+    build_valid_uuid7(poison, UINT64_C(0xFFFFFFFFFFFF), 0x0FFFu);             /* 48-bit maximum      */
     assert_int_equal(uuid7_raise_floor(poison), -4);
 
     uint8_t uuid[UUID7_SIZE_BYTES] = {0};
@@ -1041,6 +1047,7 @@ static void test_public_constants(void** state)
     _Static_assert(UUID7_SIZE_BYTES == 16u, "UUID7_SIZE_BYTES is 16");
     assert_int_equal(UUID7_SIZE_BYTES, 16u);
     assert_int_equal(UUID7_MAX_AHEAD_MS, 10000u);
+    assert_int_equal(UUID7_FLOOR_MAX_AHEAD_MS, 86400000u);
 }
 
 /*
@@ -1586,6 +1593,119 @@ static void test_monotonic_clock_gone_back_is_not_trusted(void** state)
     assert_int_equal(uuid7_gen(uuid), -3);
 }
 
+/**
+ * @brief uuid7_raise_floor_within() takes a floor up to its bound ahead of the reference, inclusive, and gives the figure; past it -4,
+ * and nothing moves (neither the state, nor the reference, nor the figure); a floor behind the reference reads 0 ahead.
+ *
+ * @verifies UUID7-SRS-016 UUID7-SRS-017 UUID7-SRS-100
+ */
+static void test_raise_floor_within_bound_and_figure(void** state)
+{
+    (void)state;
+    uint8_t floor_id[UUID7_SIZE_BYTES];
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    build_valid_uuid7(floor_id, TEST_T0_MS, 7u);
+
+    reset_state(); /* a start an hour behind the floor, bound one millisecond short */
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS - TEST_HOUR_MS, TEST_MONO0_MS);
+    uint64_t ahead = 0xDEADu;
+    assert_int_equal(uuid7_raise_floor_within(NULL, TEST_HOUR_MS, &ahead), -1);
+    assert_int_equal(uuid7_raise_floor_within(floor_id, TEST_HOUR_MS - 1u, &ahead), -4);
+    assert_int_equal(ahead, 0xDEADu);
+    assert_int_equal(uuid7_gen(uuid), 0); /* the state did not move: dated by the wall clock */
+    assert_int_equal(extract_ms(uuid), TEST_T0_MS - TEST_HOUR_MS);
+    assert_int_equal(extract_seq(uuid), 0u);
+    assert_int_equal(uuid7_test_set_state(TEST_T0_MS - TEST_HOUR_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 0x0FFFu), 0);
+    assert_int_equal(uuid7_gen(uuid), -3); /* nor did the reference: it is the wall clock */
+
+    reset_state();                         /* the same start, the bound exactly an hour: taken, and the reference is the floor */
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS - TEST_HOUR_MS, TEST_MONO0_MS);
+    assert_int_equal(uuid7_raise_floor_within(floor_id, TEST_HOUR_MS, &ahead), 0);
+    assert_int_equal(ahead, TEST_HOUR_MS);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(extract_ms(uuid), TEST_T0_MS);
+    assert_int_equal(extract_seq(uuid), 8u);
+    assert_int_equal(uuid7_test_set_state(TEST_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 0x0FFEu), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(uuid7_gen(uuid), -3); /* the reference is the floor's millisecond, no more */
+    clocks_advance(1u);
+    assert_int_equal(uuid7_gen(uuid), 0);  /* and real time moves it */
+
+    reset_state();                         /* a floor behind the reference: 0 ahead, nothing to anchor; NULL figure accepted */
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS, TEST_MONO0_MS);
+    build_valid_uuid7(floor_id, TEST_T0_MS - 60000u, 3u);
+    assert_int_equal(uuid7_raise_floor_within(floor_id, 0u, &ahead), 0);
+    assert_int_equal(ahead, 0u);
+    assert_int_equal(uuid7_raise_floor_within(floor_id, 0u, NULL), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(extract_ms(uuid), TEST_T0_MS);
+}
+
+/**
+ * @brief The default floor bound is UUID7_FLOOR_MAX_AHEAD_MS, a day, inclusive: a start a day behind the store goes on, a day and a
+ * millisecond is refused by uuid7_raise_floor() and uuid7_init().
+ *
+ * @verifies UUID7-SRS-017
+ */
+static void test_floor_default_bound_is_a_day(void** state)
+{
+    (void)state;
+    uint8_t floor_id[UUID7_SIZE_BYTES];
+    build_valid_uuid7(floor_id, TEST_T0_MS, 0u);
+
+    reset_state();
+    clocks_start(TEST_T0_MS - (uint64_t)UUID7_FLOOR_MAX_AHEAD_MS - 1u, TEST_MONO0_MS);
+    assert_int_equal(uuid7_raise_floor(floor_id), -4);
+    assert_int_equal(uuid7_init(zero_rng, floor_id), -4);
+
+    set_fake_time(TEST_T0_MS - (uint64_t)UUID7_FLOOR_MAX_AHEAD_MS);
+    assert_int_equal(uuid7_init(zero_rng, floor_id), 0);
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(extract_ms(uuid), TEST_T0_MS);
+    assert_int_equal(extract_seq(uuid), 1u);
+}
+
+/**
+ * @brief After a step back the reference keeps the anchor: a floor is measured against it, not against the wall clock, and one behind it
+ * moves nothing; once the wall clock has passed the logical clock, a fresh reservation dates by the wall clock and re-anchors the
+ * reference there (the bound no longer counts the step).
+ *
+ * @verifies UUID7-SRS-017 UUID7-SRS-041
+ */
+static void test_reference_after_a_step_back(void** state)
+{
+    (void)state;
+    reset_state();
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS, TEST_MONO0_MS);
+
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    assert_int_equal(uuid7_gen(uuid), 0); /* anchored at T0 */
+    wall_step(-(int64_t)TEST_HOUR_MS);    /* the wall clock an hour behind, the reference still T0 */
+
+    uint8_t  floor_id[UUID7_SIZE_BYTES];
+    uint64_t ahead = 0xDEADu;
+    build_valid_uuid7(floor_id, TEST_T0_MS - (TEST_HOUR_MS / 2u), 0u); /* half an hour ahead of the wall, behind the reference */
+    assert_int_equal(uuid7_raise_floor_within(floor_id, (uint64_t)UUID7_MAX_AHEAD_MS, &ahead), 0);
+    assert_int_equal(ahead, 0u);
+
+    assert_int_equal(uuid7_test_set_state(TEST_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 0x0FFEu), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);                    /* the reference is still T0: the floor lowered nothing */
+    assert_int_equal(uuid7_gen(uuid), -3);
+
+    clocks_advance(TEST_HOUR_MS + 20000u);                   /* the wall clock passes the logical clock */
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(extract_ms(uuid), TEST_T0_MS + 20000u); /* fresh: dated by the wall clock */
+    assert_int_equal(extract_seq(uuid), 0u);
+    assert_int_equal(uuid7_test_set_state(TEST_T0_MS + 20000u + (uint64_t)UUID7_MAX_AHEAD_MS, 0x0FFEu), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(uuid7_gen(uuid), -3); /* re-anchored at the wall clock: the hour no longer counts */
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1627,6 +1747,9 @@ int main(void)
         cmocka_unit_test(test_restart_an_hour_behind_the_store_starts),
         cmocka_unit_test(test_runaway_refused_with_clocks_frozen),
         cmocka_unit_test(test_monotonic_clock_gone_back_is_not_trusted),
+        cmocka_unit_test(test_raise_floor_within_bound_and_figure),
+        cmocka_unit_test(test_floor_default_bound_is_a_day),
+        cmocka_unit_test(test_reference_after_a_step_back),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

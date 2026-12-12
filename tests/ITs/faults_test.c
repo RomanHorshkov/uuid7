@@ -416,6 +416,17 @@ static void test_monotonic_failure_bounds_by_the_wall_alone(void** state)
     assert_int_equal(uuid7_gen(uuid), -3);
     assert_int_equal(uuid7_clock_failure_count(), before);
 
+    uint8_t        floor_id[UUID7_SIZE_BYTES] = {0};
+    const uint64_t floor_ms = FAULT_TIME_MS + 60000u; /* a floor a minute ahead: taken against the wall clock, anchors nothing */
+    for(size_t i = 0; i < 6u; ++i)
+        floor_id[i] = (uint8_t)(floor_ms >> (8u * (5u - i)));
+    floor_id[6]    = 0x70u;
+    floor_id[8]    = 0x80u;
+    uint64_t ahead = 0;
+    assert_int_equal(uuid7_raise_floor_within(floor_id, UUID7_FLOOR_MAX_AHEAD_MS, &ahead), 0);
+    assert_int_equal(ahead, 60000u);
+    assert_int_equal(uuid7_gen(uuid), -3);
+
     g_clock_fail = 0;
     assert_int_equal(uuid7_gen(uuid), -3); /* the monotonic clock is back, but no anchor was taken while it failed */
 }
