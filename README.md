@@ -113,13 +113,40 @@ Abuse bounds
 ------------
 
 The generator's logical clock may run at most `UUID7_MAX_AHEAD_MS` (10 s by
-default, `-DUUID7_MAX_AHEAD_MS=<ms>` to override) ahead of the wall clock.
-Sustained generation faster than 4096 ids/ms borrows future milliseconds up to
-that bound, then `uuid7_gen()` returns `-3` without touching the state until
-real time catches up. A persisted floor dated beyond the bound — a poisoned
-import or a runaway clock — is refused by `uuid7_raise_floor()`/`uuid7_init()`
-with `-4`. Together these guarantee the 48-bit timestamp field never wraps and
-no caller can date the process's ids arbitrarily into the future.
+default, `-DUUID7_MAX_AHEAD_MS=<ms>` to override) ahead of the reference: the
+later of the wall clock and the wall clock of the last fresh reservation plus
+the `CLOCK_MONOTONIC` time elapsed since, i.e. real time, which a wall clock
+stepped back does not move. Sustained generation faster than 4096 ids/ms
+borrows future milliseconds up to that bound, then `uuid7_gen()` returns `-3`
+without touching the state until real time catches up.
+
+A persisted floor dated more than `UUID7_FLOOR_MAX_AHEAD_MS` (a day, fixed)
+ahead of the reference — a poisoned import or a runaway clock — is refused by
+`uuid7_raise_floor()`/`uuid7_init()` with `-4`; `uuid7_raise_floor_within(id,
+max_ahead_ms, &ahead_ms)` takes the bound as an argument (a consumer's setting)
+and gives how far ahead an accepted floor was, the figure to log. An accepted
+floor ahead of the reference becomes the reference. Together these guarantee
+the 48-bit timestamp field never wraps and no caller can date the process's ids
+arbitrarily into the future.
+
+A wall clock that steps (since 1.2.0)
+-------------------------------------
+
+A step forward needs nothing: the wall clock wins the reference. A step back
+(chrony's step at boot with a real-time clock ahead, `date -s`, a host resumed
+or restored behind) stops no write: the ids keep the logical millisecond, so
+they stay in order, and a caller that burns the sequence is still refused,
+since elapsed real time is what it outruns. A restart on a clock up to a day
+behind the newest stored id takes the floor and generates on.
+
+The price, said rather than hidden: after a step back the ids are dated AHEAD
+of the true time by up to the step, until the wall clock catches up (after a
+restart behind the store, by up to how far the store was ahead). A time read
+back from such an id is early by the step. A consumer that keeps evidence
+writes when that begins and ends; `uuid7_raise_floor_within()` gives the figure
+at a start. Before 1.2.0 the bound was the wall clock alone: a step back of
+20 s refused every new id for about 10 s, an hour for about an hour, and a
+floor more than 10 s ahead stopped the start (`-4`).
 
 Compile locally against the built library:
 

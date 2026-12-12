@@ -60,7 +60,7 @@ c. Quality level: the whole package above is produced for category D; a project 
 ## 6 Software reuse analysis conclusion
 
 1. Decision: reuse uuid7 as is for keys of category D functions; the C library is reused as the platform's base.
-2. Estimated level of reuse: 100 % (no modification; the bound `UUID7_MAX_AHEAD_MS` is the only adaptation).
+2. Estimated level of reuse: 100 % (no modification; the bound `UUID7_MAX_AHEAD_MS` is the only adaptation; the floor's bound is an argument of uuid7_raise_floor_within()).
 3. Assumptions and method: the reusing project links the released packages unmodified and imports its newest stored identifier at start; the level is estimated by the absence of any required modification.
 
 ## 7 Detailed results of evaluation

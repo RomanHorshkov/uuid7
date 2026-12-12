@@ -61,6 +61,8 @@ RETIRED = ("superseded", "obsolete", "withdrawn", "rejected")
 # The technical budgets of the SRS, checked from the evidence of each refresh.
 STACK_BUDGET = 256   # UUID7-SRS-053, bytes per call
 CODE_BUDGET = 4096   # UUID7-SRS-054, bytes of .text
+STATIC_BUDGET = 32   # UUID7-SRS-050, bytes of static data
+STATIC_OBJECTS = ["g_clock_failures", "g_uuid_rng_func", "g_v7_offset", "g_v7_state"]   # UUID7-AN-003, 8 bytes each
 SNAPSHOT_NOTE = ("# A snapshot of the rms export (ecss/rms_export/package.json) written by ecss/tools/ecss.py snapshot: the items live "
                  "in the rms and are changed there\n")
 FILES = [("MGT", "Management file"), ("TS", "Technical specification"), ("DDF", "Design definition file"),
@@ -416,7 +418,7 @@ def evidence_checks(stages):
         data = re.findall(r"^[0-9a-f]+ ([0-9a-f]+) ([bBdD]) (\w+)$", syms, re.M)
         names = sorted(n for _, _, n in data)
         sizes = {n: int(s, 16) for s, _, n in data}
-        ok = names == ["g_clock_failures", "g_uuid_rng_func", "g_v7_state"] and all(v == 8 for v in sizes.values())
+        ok = names == STATIC_OBJECTS and all(v == 8 for v in sizes.values())
         size = tool(["size", obj])
         put("footprint", "passed" if ok else "failed", ", ".join("%s %d B" % (n, sizes[n]) for n in names),
             "$ nm -S --size-sort %s\n%s\n$ size %s\n%s" % (rel(obj), syms, rel(obj), size))
@@ -1234,9 +1236,11 @@ def h_refs(M, a):
 TERMS = [
     ("CAS", "compare-and-swap, the atomic operation that reserves a (ms, seq) pair"),
     ("floor", "a persisted identifier imported so that later identifiers sort after it"),
-    ("logical clock", "the millisecond of the reservation state; it may run ahead of the wall clock by UUID7_MAX_AHEAD_MS"),
+    ("logical clock", "the millisecond of the reservation state; it may run ahead of the reference by UUID7_MAX_AHEAD_MS"),
     ("rand_a / sequence", "the 12-bit field after the version nibble; here a counter within one logical millisecond (RFC 9562 6.2 method 1)"),
     ("rand_b / tail", "the 62 random bits after the variant"),
+    ("reference", "what the run-ahead bound is measured against: the later of the wall clock and the wall clock of the last fresh "
+                  "reservation plus the CLOCK_MONOTONIC time elapsed since"),
     ("reservation state", "the single atomic 64-bit word holding the last reserved (ms << 12 | seq)"),
     ("rms", "the requirements management system (kyr-rms-cli): artifacts, links, results, reviews, baselines"),
     ("cell", "one build profile x linkage combination in which a suite runs"),
@@ -1757,8 +1761,8 @@ def h_budgets(M, a):
     def margin_of(used, budget):
         return "%d B (%.0f %%)" % (budget - used, 100.0 * (budget - used) / budget)
     budget_rows = [
-        ["Static data", rref("UUID7-SRS-050"), "24 B", ("%d B" % fp_sum) if fp_sum is not None else "not measured",
-         ("%d B" % (24 - fp_sum)) if fp_sum is not None else "-"],
+        ["Static data", rref("UUID7-SRS-050"), "%d B" % STATIC_BUDGET, ("%d B" % fp_sum) if fp_sum is not None else "not measured",
+         ("%d B" % (STATIC_BUDGET - fp_sum)) if fp_sum is not None else "-"],
         ["Heap", rref("UUID7-SRS-051"), "0 B", M.checks.get("no_alloc", {}).get("detail", "not measured"), "-"],
         ["Generation cost (release, one thread, entropy source excluded)", rref("UUID7-SRS-040"), "100 ns",
          (m2.group(1) + " ns") if m2 else "not measured", margin_short],

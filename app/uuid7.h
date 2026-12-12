@@ -12,6 +12,13 @@
  * - The generator may advance its logical millisecond under extreme same-millisecond bursts after the 4096-entry `rand_a` space is
  * exhausted.
  *
+ * The price of an order that never stops writes: after the wall clock steps back (chrony's step at boot, `date -s`, a host resumed or
+ * restored behind), identifiers keep the logical millisecond and are dated AHEAD of the true time by up to the step, until the wall clock
+ * catches up; after a restart on a clock that is behind the newest stored identifier (up to UUID7_FLOOR_MAX_AHEAD_MS, a day), they are
+ * dated after it the same way. Generation goes on; a time read back from such an identifier is early by the step. A consumer that keeps
+ * evidence says so when it happens (uuid7_raise_floor_within() gives the figure at a start; the logical clock running more than
+ * UUID7_MAX_AHEAD_MS ahead of the wall clock is the sign while running).
+ *
  * Binary UUIDv7 layout used by this module (RFC 9562 section 5.7):
  * @code
  * bytes 0..5  : unix_ts_ms, big-endian, 48 bits
@@ -51,16 +58,17 @@
 #define UUID7_SIZE_BYTES 16u
 
 /**
- * @brief How far (milliseconds) the generator's logical clock may run AHEAD of the wall clock.
+ * @brief How far (milliseconds) the generator's logical clock may run AHEAD of the reference.
  *
- * Two things can push logical time past real time: sustained generation faster than 4096 ids per millisecond (the 12-bit sequence is
- * exhausted and the generator borrows the next millisecond rather than block), and a persisted floor imported through uuid7_init() /
- * uuid7_raise_floor() that carries a future timestamp. Unbounded, either one lets an abusive caller — or a poisoned stored id — date
- * every subsequent id arbitrarily far into the future, and at the 48-bit limit the encoded timestamp would wrap and break ordering.
+ * Sustained generation faster than 4096 ids per millisecond exhausts the 12-bit sequence, and the generator borrows the next
+ * millisecond rather than block. Unbounded, an abusive caller could date every subsequent id arbitrarily far into the future, and at
+ * the 48-bit limit the encoded timestamp would wrap and break ordering.
  *
- * uuid7_gen() refuses (-3, state untouched) rather than reserve a timestamp beyond `now + UUID7_MAX_AHEAD_MS`; uuid7_raise_floor() and
- * uuid7_init() refuse (-4) a floor beyond it. Ten seconds absorbs any realistic burst (40 million ids) while keeping a poisoned floor
- * a loud boot error instead of a silent corruption. Override at compile time with `-DUUID7_MAX_AHEAD_MS=<ms>` if a deployment needs more.
+ * uuid7_gen() refuses (-3, state untouched) rather than reserve a timestamp beyond `reference + UUID7_MAX_AHEAD_MS`. The reference is
+ * the later of the wall clock and the wall clock of the last fresh reservation plus the CLOCK_MONOTONIC time elapsed since: real time,
+ * which a wall clock stepped back does not move, so a step back refuses nothing while a runaway caller is still refused. Ten seconds
+ * absorbs any realistic burst (40 million ids). A floor has its own bound, UUID7_FLOOR_MAX_AHEAD_MS. Override at compile time with
+ * `-DUUID7_MAX_AHEAD_MS=<ms>` if a deployment needs more.
  *
  * @ingroup uuid7_cmp_api
  * @satisfies UUID7-IF-001 UUID7-SRS-122 UUID7-SRS-041
@@ -182,7 +190,7 @@ int uuid7_raise_floor(const void* last_uuid7);
  *         @p max_ahead_ms. A failed call changes nothing.
  *
  * @ingroup uuid7_cmp_import
- * @satisfies UUID7-IF-005 UUID7-SRS-016 UUID7-SRS-017 UUID7-SRS-100
+ * @satisfies UUID7-IF-009 UUID7-SRS-016 UUID7-SRS-017 UUID7-SRS-100
  */
 int uuid7_raise_floor_within(const void* last_uuid7, uint64_t max_ahead_ms, uint64_t* ahead_ms);
 

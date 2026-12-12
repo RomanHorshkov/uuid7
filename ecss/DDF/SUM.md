@@ -20,7 +20,7 @@ This SUM tells a developer how to build against uuid7, call it, handle its error
 
 ## 5 Purpose of the Software
 
-uuid7 issues 16-byte identifiers (RFC 9562 UUIDv7) that sort by creation time: unique within a process, strictly increasing even when the wall clock stalls or steps back, and continuing after a restart when the newest stored identifier is imported. Use them as database keys that append in order, without a central counter or a lock.
+uuid7 issues 16-byte identifiers (RFC 9562 UUIDv7) that sort by creation time: unique within a process, strictly increasing even when the wall clock stalls or steps back (writes go on; the identifiers are then dated ahead of the wall clock by up to the step until it catches up), and continuing after a restart when the newest stored identifier is imported, even on a clock up to a day behind it. Use them as database keys that append in order, without a central counter or a lock.
 
 ## 6 External view of the software
 
@@ -41,7 +41,7 @@ A C11 compiler, a Linux system with glibc, and the two packages; nothing else (n
 
 ### 7.2 Hardware configuration
 
-Any x86-64 machine; memory: 24 bytes of static data and about 1.7 KB of code (\ref UUID7_DOC_SDD "SDD" <4.6>).
+Any x86-64 machine; memory: 32 bytes of static data and about 1.7 KB of code (\ref UUID7_DOC_SDD "SDD" <4.6>).
 
 ### 7.3 Software configuration
 
@@ -61,7 +61,7 @@ The tasks of a program using the library: at start, optionally choose the RNG an
 
 ### 9.1 General
 
-One profile: the program that links the library. Its elementary operations are the five functions of <10.4>.
+One profile: the program that links the library. Its elementary operations are the six functions of <10.4>.
 
 ### 9.2 Set-up and initialisation
 
@@ -76,7 +76,7 @@ uint8_t id[UUID7_SIZE_BYTES];
 if (uuid7_gen(id) != 0) { /* back off: SUM 9.7 */ }
 ~~~
 
-No initialisation is needed: the first call installs the built-in RNG. Check-list when it fails: -1 the buffer is NULL; -2 the entropy source failed; -3 generation outran the wall clock by `UUID7_MAX_AHEAD_MS`, or the clock is wrong. What one call does, as a scenario test recorded it ({{fig:sd_generate_one}}):
+No initialisation is needed: the first call installs the built-in RNG. Check-list when it fails: -1 the buffer is NULL; -2 the entropy source failed; -3 generation outran real time (the reference) by `UUID7_MAX_AHEAD_MS`: a caller generating faster than 4096 identifiers per millisecond for ten seconds, never a wall clock set back. What one call does, as a scenario test recorded it ({{fig:sd_generate_one}}):
 
 <!-- ecss:diagram name=sd_generate_one -->
 
@@ -86,7 +86,7 @@ No password, no access control: the library is linked into your process. Identif
 
 ### 9.5 Normal operations
 
-1. At start (once, before workers generate): `uuid7_init(NULL, newest_stored_id)` imports the newest identifier you already stored (or pass NULL), or, when the store opens later, `uuid7_raise_floor(newest_stored_id)` then.
+1. At start (once, before workers generate): `uuid7_init(NULL, newest_stored_id)` imports the newest identifier you already stored (or pass NULL), or, when the store opens later, `uuid7_raise_floor(newest_stored_id)` then; `uuid7_raise_floor_within(newest_stored_id, your_bound_ms, &ahead_ms)` takes your own bound and gives how far ahead of the clock the store was: log it when it is more than `UUID7_MAX_AHEAD_MS`, since the identifiers that follow are dated ahead of the true time by that much until the clock catches up.
 2. Generate: `uuid7_gen(buf)` on any thread; store or send the 16 bytes as they are: `memcmp` order is generation order.
 3. Optionally replace the RNG: `uuid7_set_rng_func(my_rng)`; `uuid7_set_rng_func(NULL)` restores the built-in one.
 4. Health: poll `uuid7_clock_failure_count()`; alert if it is ever non-zero.
@@ -117,10 +117,11 @@ Table: Error conditions and what to do {#sum_errors}
 |---|---|---|---|
 | uuid7_gen() | -1 | `out_buf` is NULL | fix the caller |
 | uuid7_gen() | -2 | the RNG failed; nothing written, no sequence consumed | retry later; check the entropy source |
-| uuid7_gen() | -3 | the next pair would be more than `UUID7_MAX_AHEAD_MS` ahead of the clock, or beyond 48 bits | back off until the wall clock advances; check the clock and the imported floor |
-| uuid7_init(), uuid7_raise_floor() | -1 | `last_uuid7` is NULL (uuid7_raise_floor only) | fix the caller |
-| uuid7_init(), uuid7_raise_floor() | -2, -3 | the imported value is not a version-7, variant-0b10 identifier | the stored key is not one of ours: fix the store |
-| uuid7_init(), uuid7_raise_floor() | -4 | the imported identifier is dated beyond now + `UUID7_MAX_AHEAD_MS` | a poisoned key or a wrong clock: fix it before generating |
+| uuid7_gen() | -3 | the next pair would be more than `UUID7_MAX_AHEAD_MS` ahead of the reference (real time), or beyond 48 bits | back off until real time advances; find the caller that runs the sequence away |
+| uuid7_init(), uuid7_raise_floor(), uuid7_raise_floor_within() | -1 | `last_uuid7` is NULL (not uuid7_init) | fix the caller |
+| uuid7_init(), uuid7_raise_floor(), uuid7_raise_floor_within() | -2, -3 | the imported value is not a version-7, variant-0b10 identifier | the stored key is not one of ours: fix the store |
+| uuid7_init(), uuid7_raise_floor() | -4 | the imported identifier is dated beyond the reference + `UUID7_FLOOR_MAX_AHEAD_MS` (a day) | a poisoned key or a clock more than a day wrong: fix it before generating |
+| uuid7_raise_floor_within() | -4 | the imported identifier is dated beyond the reference + the bound given | as above, against your own bound |
 
 A failed entropy source, as a scenario test recorded it: -2, nothing written, no sequence consumed, and the next success takes the next sequence ({{fig:sd_entropy_failure}}). A poisoned floor refused with -4, and the ahead-of-clock bound stopping generation with -3 until the clock catches up ({{fig:sd_abuse_bounds}}):
 
@@ -130,11 +131,13 @@ A failed entropy source, as a scenario test recorded it: -2, nothing written, no
 
 ### 9.8 Recover runs
 
-After -3 or a clock problem: correct the clock, restart, import the newest stored identifier (<9.5>). A wall clock that stalls or steps back needs no recovery: the generator continues from its state and follows the clock again once it is ahead ({{fig:sd_clock_backwards}}).
+After -3 or a clock problem: correct the clock, restart, import the newest stored identifier (<9.5>). A wall clock that stalls or steps back needs no recovery: the generator continues from its state, refuses nothing, and follows the clock again once it is ahead ({{fig:sd_clock_backwards}}). Until then the identifiers are dated ahead of the true time by up to the step: a time read back from one is early by the step, which a consumer that keeps evidence says when it happens ({{fig:sd_clock_steps_back_an_hour}}).
 
 <!-- ecss:diagram name=sd_clock_backwards -->
 
- After -4 at start: find out why a stored key is dated in the future; do not start generating until it is resolved, since importing it would date every new key after it.
+<!-- ecss:diagram name=sd_clock_steps_back_an_hour -->
+
+ At a start on a clock behind the store by up to a day the floor is taken: uuid7_raise_floor_within() gives how far ahead it was, the figure to log. After -4 at start: find out why a stored key is dated more than a day in the future; do not start generating until it is resolved, since importing it would date every new key after it.
 
 ### 9.9 Secure installation and operation
 
@@ -144,7 +147,7 @@ Install only packages whose SHA-256 matches the pin of your `deps.txt` (`utils/d
 
 ### 10.1 Introduction
 
-Quick reference: `uuid7_gen(buf)` → 16 bytes, 0 or -1/-2/-3; `uuid7_init(rng, last)`, `uuid7_raise_floor(last)` → 0 or -1/-2/-3/-4; `uuid7_set_rng_func(rng)` → 0; `uuid7_clock_failure_count()` → count.
+Quick reference: `uuid7_gen(buf)` → 16 bytes, 0 or -1/-2/-3; `uuid7_init(rng, last)`, `uuid7_raise_floor(last)`, `uuid7_raise_floor_within(last, max_ahead_ms, &ahead_ms)` → 0 or -1/-2/-3/-4; `uuid7_set_rng_func(rng)` → 0; `uuid7_clock_failure_count()` → count.
 
 ### 10.2 Help method
 

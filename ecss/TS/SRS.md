@@ -114,7 +114,7 @@ None: no operator, no manual operation, no human-equipment interaction.
 
 ### 5.17 Adaptation and installation requirements
 
-The only adaptation datum is UUID7_MAX_AHEAD_MS (UUID7-SRS-122).
+The only adaptation datum is UUID7_MAX_AHEAD_MS (UUID7-SRS-122); the floor's bound is a fixed constant, UUID7_FLOOR_MAX_AHEAD_MS, or the consumer's argument to uuid7_raise_floor_within().
 
 <!-- ecss:reqs doc=SRS section=5.17 level=4 groups=no -->
 

@@ -18,12 +18,15 @@ state Candidate {
   Compare --> Borrow : now <= last ms, seq = 4095
   Borrow : candidate = (last ms + 1, 0)
 }
-Candidate --> Refused : candidate ms >= 2^48, or > now + UUID7_MAX_AHEAD_MS (clock ok)
+Candidate --> Refused : candidate ms >= 2^48, or > now + UUID7_MAX_AHEAD_MS\nand > reference + UUID7_MAX_AHEAD_MS (clock ok;\nreference = max(now, anchor + monotonic))
 Refused : return -3, nothing written, state unchanged
 Refused --> [*]
 Candidate --> Swap : within the bounds
 Swap : compare-and-swap the state word
 Swap --> Candidate : another thread reserved first
+Swap --> Anchor : swapped, from NewMillisecond
+Anchor : anchor = now - monotonic (relaxed store)
+Anchor --> Encode
 Swap --> Encode : swapped: the pair is this call's
 Encode : write the 16 bytes
 Encode --> [*] : return 0

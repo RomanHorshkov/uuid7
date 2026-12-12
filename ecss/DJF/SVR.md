@@ -93,8 +93,8 @@ Not applicable: no task of its own, and the schedulability analysis is N at cate
 
 ## 6 Numerical accuracy analysis
 
-No floating point in the library. All arithmetic is on `uint64_t`: the timestamp (at most 2^48 - 1 after the checks) shifted by 12 bits fits 60 bits; `now + UUID7_MAX_AHEAD_MS` cannot overflow for any wall clock below 2^63 ms; milliseconds come from `tv_sec * 1000 + tv_nsec / 1000000` (truncation is the specified rounding, UUID7-SRS-006).
+No floating point in the library. All arithmetic is on `uint64_t`: the timestamp (at most 2^48 - 1 after the checks) shifted by 12 bits fits 60 bits; `now + UUID7_MAX_AHEAD_MS` cannot overflow for any wall clock below 2^63 ms, nor `reference + UUID7_MAX_AHEAD_MS` (a reference is used only below 2^48 ms); the reference's anchor `wall - monotonic` and its sum with a monotonic reading are modulo 2^64 by design (unsigned), giving the anchor's wall clock plus the time elapsed; the floor's `ahead > max_ahead_ms` compares a difference, never a sum; milliseconds come from `tv_sec * 1000 + tv_nsec / 1000000` (truncation is the specified rounding, UUID7-SRS-006).
 
 ## 7 Interface timing analysis
 
-The library controls one external interface, its function calls: the throughput and latency of uuid7_gen() are the benchmark figures of <5.2>; the other functions run in constant time with no system call except uuid7_init()/uuid7_raise_floor()'s clock read.
+The library controls one external interface, its function calls: the throughput and latency of uuid7_gen() are the benchmark figures of <5.2>; the other functions run in constant time with no system call except the clock reads of uuid7_init(), uuid7_raise_floor() and uuid7_raise_floor_within() (the wall clock and the monotonic clock, through the vDSO).

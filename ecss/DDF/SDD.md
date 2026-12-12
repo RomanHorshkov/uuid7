@@ -24,7 +24,7 @@ One translation unit, `app/uuid7.c`, behind one header, `app/uuid7.h`, built int
 
 States and modes: none. The library is always in its single operating state; the only mode-like distinction is the build: with `-DUUID7_TESTING` the test seams exist (never in a shipped artifact).
 
-Mission and configuration data: there is no mission data. The one configuration datum is the compile-time bound `UUID7_MAX_AHEAD_MS` (reference data of the product family, default 10000 ms); the RNG callback is run-time configuration chosen by the caller.
+Mission and configuration data: there is no mission data. The one configuration datum is the compile-time bound `UUID7_MAX_AHEAD_MS` (reference data of the product family, default 10000 ms); the floor's bound `UUID7_FLOOR_MAX_AHEAD_MS` (a day) is a fixed constant, and a consumer that keeps its own passes it to uuid7_raise_floor_within(); the RNG callback is run-time configuration chosen by the caller.
 
 ### 4.2 Software dynamic architecture
 
@@ -68,6 +68,7 @@ The library depends on ISO C11 and four POSIX calls; the only Linux-specific cal
 <!-- ecss:tradeoffs-summary -->
    - one atomic word instead of a lock: no blocking, but sequence and time share 64 bits (52 bits of milliseconds, 12 of sequence);
    - borrowing future milliseconds instead of waiting: non-blocking, bounded by `UUID7_MAX_AHEAD_MS`;
+   - the bound measured against real time (the reference: the later of the wall clock and the last fresh reservation's wall clock plus the monotonic time elapsed), not the wall clock alone: a step back stops no write, at the cost of one more atomic word and identifiers dated ahead of the wall clock by the step until it catches up;
    - entropy before reservation: a failed RNG wastes nothing, at the cost of drawing entropy for calls that later refuse;
    - binary-only interface: smaller, but the caller formats.
 <!-- ecss:end -->
@@ -84,7 +85,7 @@ Static view: <4.1> ({{fig:component_uuid7}}); the public interface as a class di
 
 <!-- ecss:diagram name=class_uuid7 -->
 
-Dynamic view: the computational model is the caller's: any number of threads, pre-emptive, no priorities of the library's own. Components taking part in the real-time behaviour: the reservation state (a protected object without a lock: compare-and-swap). Communication and synchronisation: the reservation word (acquire-release compare-and-swap), the RNG pointer (release store, acquire load), the clock-failure counter (relaxed increments). Time management: the wall clock read once per reservation attempt. Concurrent generation, recorded by a scenario test ({{fig:sd_concurrent_generation}}):
+Dynamic view: the computational model is the caller's: any number of threads, pre-emptive, no priorities of the library's own. Components taking part in the real-time behaviour: the reservation state (a protected object without a lock: compare-and-swap). Communication and synchronisation: the reservation word (acquire-release compare-and-swap), the RNG pointer (release store, acquire load), the clock-failure counter (relaxed increments). Time management: the wall clock read once per reservation attempt; the monotonic clock read after a fresh reservation (to anchor the reference) and on an attempt the wall clock alone would refuse (to measure it against the reference). The reference's anchor is one more atomic word beside the reservation word, stored relaxed after a fresh reservation's compare-and-swap succeeded and by an accepted floor ahead of the reference; it bounds and never dates: after the wall clock steps back, identifiers keep the logical millisecond and are dated ahead of the true time by up to the step until the clock catches up ({{fig:sd_clock_steps_back_an_hour}}). Concurrent generation, recorded by a scenario test ({{fig:sd_concurrent_generation}}):
 
 <!-- ecss:diagram name=sd_concurrent_generation -->
 
@@ -92,11 +93,13 @@ Behaviour: the state diagram of <4.3> ({{fig:reservation_state}}); one generatio
 
 <!-- ecss:diagram name=sd_generate_one -->
 
-Error handling and fault tolerance: errors are detected at the boundary (NULL arguments, invalid imported identifiers, bounds) and reported by the return value before any state changes; the RNG is called before the reservation so its failure consumes nothing ({{fig:sd_entropy_failure}}); a clock that stalls or steps back leaves the order to the state ({{fig:sd_clock_backwards}}); a failed clock read is counted and survived (timestamp 0, ordering kept by the state); the built-in RNG zeroes what it could not fill; a poisoned floor and the ahead bound are refused before the state moves ({{fig:sd_abuse_bounds}}). Fault containment: the library writes only into the caller's buffer and its own static state.
+Error handling and fault tolerance: errors are detected at the boundary (NULL arguments, invalid imported identifiers, bounds) and reported by the return value before any state changes; the RNG is called before the reservation so its failure consumes nothing ({{fig:sd_entropy_failure}}); a clock that stalls or steps back leaves the order to the state ({{fig:sd_clock_backwards}}) and, measured against the reference, refuses no write; a restart behind the store by up to a day takes the floor and generates on ({{fig:sd_clock_steps_back_an_hour}}); a monotonic clock that cannot be read leaves the bound to the wall clock alone; a failed clock read is counted and survived (timestamp 0, ordering kept by the state); the built-in RNG zeroes what it could not fill; a poisoned floor and the ahead bound are refused before the state moves ({{fig:sd_abuse_bounds}}). Fault containment: the library writes only into the caller's buffer and its own static state.
 
 <!-- ecss:diagram name=sd_entropy_failure -->
 
 <!-- ecss:diagram name=sd_clock_backwards -->
+
+<!-- ecss:diagram name=sd_clock_steps_back_an_hour -->
 
 <!-- ecss:diagram name=sd_abuse_bounds -->
 

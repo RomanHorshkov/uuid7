@@ -43,6 +43,9 @@ Data items:
 | identifier (`out_buf`, `last_gen_uuid7`, `last_uuid7`) | `uint8_t[16]`, caller-owned | layout of UUID7-SRS-001 and UUID7-SRS-005; version 7, variant 0b10 | written by uuid7_gen() | - |
 | `UUID7_SIZE_BYTES` | unsigned integer constant | 16 | 16 | bytes |
 | `UUID7_MAX_AHEAD_MS` | unsigned integer constant | any value whose sum with the clock fits 64 bits | 10000 | ms |
+| `UUID7_FLOOR_MAX_AHEAD_MS` | unsigned integer constant, fixed | 86400000 | 86400000 | ms |
+| `max_ahead_ms` (uuid7_raise_floor_within) | `uint64_t` | 0 to 2^64 - 1 | - | ms |
+| `ahead_ms` (uuid7_raise_floor_within) | `uint64_t*`, caller-owned, optional | written on success only: 0 to `max_ahead_ms` | - | ms |
 | return values | `int` | 0, -1, -2, -3, -4 as each function states | - | - |
 | clock failure count | `uint64_t` | 0 to 2^64 - 1, never decreasing | 0 | failures |
 | RNG callback | `uuid7_rng_function_t` | any function filling `n` bytes, or NULL | NULL (built-in on first use) | - |

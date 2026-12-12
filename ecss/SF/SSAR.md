@@ -19,7 +19,7 @@ uuid7 is not part of a system with a security analysis above it: it is at the to
 | A3 Unpredictability of the tail | consumers that expose identifiers rely on them being hard to guess |
 | A4 The released packages | a tampered package runs inside every consumer |
 
-Entry points: the five functions (arguments, imported floors, the RNG callback), the wall clock, the entropy source, the build and the distribution of the packages.
+Entry points: the six functions (arguments, imported floors, the RNG callback), the wall clock and the monotonic clock, the entropy source, the build and the distribution of the packages.
 
 ## 4 Threats, vulnerabilities and risks
 
@@ -47,7 +47,7 @@ Risk level accepted without treatment: low (5.11.4a NOTE 2); every medium risk i
 
 | Risk | Treatment | Requirements (5.11.4d) | Verification | Status |
 |---|---|---|---|---|
-| R1 | refuse a floor beyond now + UUID7_MAX_AHEAD_MS (-4), state untouched | UUID7-SRS-017 | UUID7-TC-IT-raise_floor_refuses_far_future, UUID7-TC-SD-abuse_bounds | implemented, verified |
+| R1 | refuse a floor beyond the reference + UUID7_FLOOR_MAX_AHEAD_MS, or the bound given (-4), state and reference untouched | UUID7-SRS-017 | UUID7-TC-IT-raise_floor_refuses_far_future, UUID7-TC-SD-abuse_bounds | implemented, verified |
 | R2 | refuse a reservation beyond the bound or the 48-bit field (-3) | UUID7-SRS-041, UUID7-SRS-007 | UUID7-TC-IT-gen_refuses_beyond_ahead_bound, UUID7-TC-IT-gen_refuses_48bit_limit | implemented, verified |
 | R3 | kernel CSPRNG with fallback; failure returns -2 and writes nothing; partial bytes zeroed | UUID7-SRS-019, UUID7-SRS-024 | UUID7-IN-001, UUID7-TC-IT-rng_failure_consumes_no_sequence | implemented, verified |
 | R4 | documented: a replacement must be as strong (accepted, the caller's choice) | - | SUM <9.9> | accepted |
