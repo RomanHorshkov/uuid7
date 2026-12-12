@@ -173,8 +173,10 @@ uint64_t uuid7_clock_failure_count(void);
  * @return 0 on success.
  * @return -1 if @p out_buf is NULL.
  * @return -2 if the active RNG cannot provide entropy.
- * @return -3 if reserving the next pair would date it more than UUID7_MAX_AHEAD_MS past the wall clock, or beyond the 48-bit
- *         timestamp field. The monotonic state is NOT advanced; the caller should back off and retry once real time catches up.
+ * @return -3 if reserving the next pair would date it more than UUID7_MAX_AHEAD_MS past the reference (the later of the wall clock and
+ *         the wall clock of the last fresh reservation plus the CLOCK_MONOTONIC time elapsed since, so a wall clock stepped back refuses
+ *         nothing), or beyond the 48-bit timestamp field. The monotonic state is NOT advanced; the caller should back off and retry once
+ *         real time catches up.
  *
  * Nothing is written to @p out_buf when the call fails.
  *

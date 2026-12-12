@@ -9,8 +9,14 @@
  * The CAS loop reserves one unique `(timestamp, rand_a)` pair per successful call. If real time moves forward, the sequence starts at zero
  * for the new millisecond. If real time stalls, regresses, or the logical clock is already ahead, the generator continues from the last
  * reserved state. Sequence overflow advances the logical millisecond by one and restarts the sequence at zero — but never more than
- * UUID7_MAX_AHEAD_MS past the wall clock: beyond that bound `uuid7_gen()` refuses (-3) without touching the state, so an abusive caller
+ * UUID7_MAX_AHEAD_MS past the reference: beyond that bound `uuid7_gen()` refuses (-3) without touching the state, so an abusive caller
  * cannot date the process's ids arbitrarily into the future, and the 48-bit timestamp field can never wrap.
+ *
+ * The reference is the later of the wall clock and a clock a wall-clock step cannot move: the wall clock of the last fresh reservation
+ * plus the CLOCK_MONOTONIC time elapsed since (one more atomic word, `g_v7_offset`). After the wall clock steps back, the logical clock
+ * keeps its millisecond (ids stay ordered, dated ahead of the wall by the step until it catches up) and stays within the bound of the
+ * reference, so generation goes on; a caller that burns the sequence is still refused, since elapsed real time is what it outruns. The
+ * reference only bounds; it never dates an id.
  *
  * State import is raise-only. A valid persisted UUIDv7 can move the process floor forward during initialization, but no import path can
  * rewind `g_v7_state`, and a floor dated beyond the same bound is refused (-4) rather than adopted.
@@ -334,6 +340,21 @@
 static _Atomic uint64_t g_v7_state = 0;
 
 /**
+ * @brief The reference's anchor: `wall_ms - mono_ms` (modulo 2^64) at the last fresh reservation; 0: no anchor (none yet, or the
+ * monotonic clock could not be read), and the bound is then the wall clock alone, as before 1.2.0.
+ *
+ * The bound of uuid7_gen() is measured against `ref = max(wall, g_v7_offset + mono)`: the anchor's wall clock plus the CLOCK_MONOTONIC
+ * time elapsed since, which a wall-clock step does not move. Stored relaxed AFTER a fresh reservation's compare-and-swap succeeded, never
+ * by a refused call (UUID7-SRS-100) and never by a reservation that continued the logical clock (that would re-anchor to a stepped-back
+ * wall). A late store racing another moves the reference by the milliseconds between two fresh reservations. It is a hint for the bound,
+ * not part of the reserved pair: no ordering with g_v7_state is needed.
+ *
+ * @ingroup uuid7_cmp_state
+ * @satisfies UUID7-SRS-041 UUID7-SRS-050
+ */
+static _Atomic uint64_t g_v7_offset = 0;
+
+/**
  * @brief The active RNG callback; NULL until the first installation (the built-in RNG is installed on first use).
  *
  * Stored atomically to avoid data races between callers of `uuid7_gen()` and `uuid7_set_rng_func()`.
@@ -392,6 +413,7 @@ int uuid7_test_set_default_rng_fail(int enable)
 void uuid7_test_reset_state(void)
 {
     atomic_store_explicit(&g_v7_state, 0, memory_order_release);
+    atomic_store_explicit(&g_v7_offset, 0, memory_order_release);
     atomic_store_explicit(&g_uuid_rng_func, NULL, memory_order_release);
     atomic_store_explicit(&g_uuid_time_func, NULL, memory_order_release);
     atomic_store_explicit(&g_uuid_mono_func, NULL, memory_order_release);
@@ -564,6 +586,85 @@ static inline uint64_t _get_realtime_ms(void)
 }
 
 /**
+ * @brief Reads the monotonic clock (CLOCK_MONOTONIC) in milliseconds.
+ *
+ * CLOCK_MONOTONIC never counts more than the real time elapsed (a suspend is left out, and the wall clock, stepped forward at resume,
+ * wins the reference), so the bound can only be stricter than real time; not CLOCK_MONOTONIC_RAW, which chrony does not slew: the
+ * reference would drift against the wall clock at the slew rate. A failure is not counted (the wall clock's counter means zero
+ * timestamps): without the monotonic clock the bound is the wall clock alone.
+ *
+ * @param[out] mono_ms The reading, set on success only.
+ * @return 0, or -1 when the clock cannot be read.
+ *
+ * @ingroup uuid7_cmp_clock
+ * @satisfies UUID7-SRS-041 UUID7-SRS-081
+ */
+static inline int _get_monotonic_ms(uint64_t* mono_ms)
+{
+#ifdef UUID7_TESTING
+    uuid7_time_fn_t fn = atomic_load_explicit(&g_uuid_mono_func, memory_order_acquire);
+    if(fn)
+    {
+        *mono_ms = fn();
+        return 0;
+    }
+#endif
+    struct timespec ts;
+    if(clock_gettime(CLOCK_MONOTONIC, &ts) != 0) return -1;
+    *mono_ms = SEC_TO_MSEC(ts.tv_sec) + NSEC_TO_MSEC(ts.tv_nsec);
+    return 0;
+}
+
+/**
+ * @brief The reference at one monotonic reading: the later of @p wall_ms and the anchor plus @p mono_ms.
+ *
+ * The wall clock alone without an anchor, and when the anchored time falls outside the 48-bit field (a monotonic clock gone back,
+ * which CLOCK_MONOTONIC never does): such a reference would not bound anything.
+ *
+ * @param wall_ms The wall clock.
+ * @param mono_ms The monotonic clock read with it.
+ * @return The reference, in Unix milliseconds.
+ *
+ * @ingroup uuid7_cmp_clock
+ * @satisfies UUID7-SRS-041
+ */
+static inline uint64_t _reference_at(uint64_t wall_ms, uint64_t mono_ms)
+{
+    const uint64_t offset = atomic_load_explicit(&g_v7_offset, memory_order_relaxed);
+    const uint64_t ref_ms = offset + mono_ms; /* modulo 2^64: the anchor's wall clock plus the time elapsed since */
+    return (offset != 0u && ref_ms > wall_ms && ref_ms < V7_MS_LIMIT) ? ref_ms : wall_ms;
+}
+
+/**
+ * @brief The reference now: the wall clock alone when the monotonic clock cannot be read.
+ *
+ * @param wall_ms The wall clock just read.
+ * @return The reference, in Unix milliseconds.
+ *
+ * @ingroup uuid7_cmp_clock
+ * @satisfies UUID7-SRS-041
+ */
+static inline uint64_t _reference_ms(uint64_t wall_ms)
+{
+    uint64_t mono_ms;
+    return (_get_monotonic_ms(&mono_ms) == 0) ? _reference_at(wall_ms, mono_ms) : wall_ms;
+}
+
+/**
+ * @brief Anchors the reference at a fresh reservation's wall clock; nothing when the monotonic clock cannot be read.
+ *
+ * @param wall_ms The wall clock the fresh reservation took as its millisecond.
+ *
+ * @ingroup uuid7_cmp_clock
+ * @satisfies UUID7-SRS-041
+ */
+static inline void _anchor_reference(uint64_t wall_ms)
+{
+    uint64_t mono_ms;
+    if(_get_monotonic_ms(&mono_ms) == 0) atomic_store_explicit(&g_v7_offset, wall_ms - mono_ms, memory_order_relaxed);
+}
+
+/**
  * @brief Fill @p buf with random bytes using the currently configured RNG callback.
  * @param buf  Output buffer.
  * @param n    Number of bytes to fill.
@@ -647,7 +748,8 @@ int uuid7_gen(void* out_buf)
         const uint16_t prev_seq = V7_UNPACK_SEQ(prev);
 
         /* Wall clock moved beyond the previous logical state: start a fresh rand_a sequence. */
-        if(now_ms > prev_ms)
+        const int fresh = (now_ms > prev_ms);
+        if(fresh)
         {
             /* Start the new (actual) millisecond from rand_a sequence 0. */
             candidate = V7_PACK(now_ms, 0u);
@@ -671,14 +773,17 @@ int uuid7_gen(void* out_buf)
             }
         }
 
-        /* Abuse bound (UUID7_MAX_AHEAD_MS): refuse to let logical time run away from the wall clock, and never let the timestamp
-         * leave its 48-bit field. Checked BEFORE the CAS so a refusal leaves the shared state exactly as it was. The wall-clock
-         * comparison is skipped only when the clock itself failed (now_ms == 0, counted in g_clock_failures) — there is no
-         * reference to bound against, and a clock failure must keep yielding unique ids as documented. */
+        /* Abuse bound (UUID7_MAX_AHEAD_MS): refuse to let logical time run away from the reference, and never let the timestamp
+         * leave its 48-bit field. Checked BEFORE the CAS so a refusal leaves the shared state (and the anchor) exactly as it was.
+         * Within the bound of the wall clock nothing more is read; beyond it the reference (the anchor plus the monotonic time
+         * elapsed) decides, so a wall clock stepped back stops nothing while a runaway is still refused. Skipped only when the wall
+         * clock itself failed (now_ms == 0, counted in g_clock_failures): a clock failure must keep yielding unique ids. */
         {
             const uint64_t cand_ms = V7_UNPACK_MS(candidate);
             if(cand_ms >= V7_MS_LIMIT) return -3;
-            if(now_ms != 0u && cand_ms > now_ms + (uint64_t)UUID7_MAX_AHEAD_MS) return -3;
+            if(now_ms != 0u && cand_ms > now_ms + (uint64_t)UUID7_MAX_AHEAD_MS &&
+               cand_ms > _reference_ms(now_ms) + (uint64_t)UUID7_MAX_AHEAD_MS)
+                return -3;
         }
 
         /* Reserve the candidate. On failure, `prev` is updated with the newer observed state. */
@@ -688,9 +793,11 @@ int uuid7_gen(void* out_buf)
             continue;
         }
 
-        /* CAS succeeded: this caller now owns the candidate pair and may encode it. */
+        /* CAS succeeded: this caller now owns the candidate pair and may encode it. A fresh reservation anchors the reference at
+         * its wall clock (after the CAS: a refused or lost attempt anchors nothing). */
         use_ms  = V7_UNPACK_MS(candidate);
         use_seq = V7_UNPACK_SEQ(candidate);
+        if(fresh) _anchor_reference(now_ms);
 
         break;
     }

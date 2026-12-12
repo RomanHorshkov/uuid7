@@ -1,7 +1,8 @@
 /**
  * @file faults_test.c
  * @brief CMocka integration tests for the entropy and clock failure paths: getrandom(2) interrupted, short, empty or failing, the
- * /dev/urandom fallback unopenable, failing, interrupted or ending early, and clock_gettime(2) failing.
+ * /dev/urandom fallback unopenable, failing, interrupted or ending early, and clock_gettime(2) failing (the wall clock, or the monotonic
+ * clock alone).
  *
  * The executable defines getrandom, open, read and clock_gettime itself; the library's calls resolve to these (the coverage objects and
  * the static archive at link time, the shared object through symbol interposition), and each forwards to the next definition (libc,
@@ -398,6 +399,27 @@ static void test_clock_failure_skips_the_ahead_bound(void** state)
     assert_int_equal(uuid7_gen(uuid), -3);
 }
 
+/* The monotonic clock fails (the wall clock comes from the test hook, so only the monotonic read reaches clock_gettime): nothing is
+ * anchored, the bound is the wall clock alone, as before 1.2.0, and the failure is not counted (the counter means zero timestamps). */
+static void test_monotonic_failure_bounds_by_the_wall_alone(void** state)
+{
+    (void)state;
+    uuid7_test_set_time_fn(fixed_time_now);
+    const uint64_t before = uuid7_clock_failure_count();
+    g_clock_fail          = 1;
+
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    assert_int_equal(uuid7_gen(uuid), 0); /* fresh: would anchor, cannot */
+    assert_int_equal(extract_ms(uuid), FAULT_TIME_MS);
+    assert_int_equal(uuid7_test_set_state(FAULT_TIME_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 0x0FFEu), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(uuid7_gen(uuid), -3);
+    assert_int_equal(uuid7_clock_failure_count(), before);
+
+    g_clock_fail = 0;
+    assert_int_equal(uuid7_gen(uuid), -3); /* the monotonic clock is back, but no anchor was taken while it failed */
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -411,6 +433,7 @@ int main(void)
         cmocka_unit_test_setup(test_urandom_eintr_and_short_reads_are_completed, faults_reset),
         cmocka_unit_test_setup(test_clock_failure_still_yields_ordered_ids_and_is_counted, faults_reset),
         cmocka_unit_test_setup(test_clock_failure_skips_the_ahead_bound, faults_reset),
+        cmocka_unit_test_setup(test_monotonic_failure_bounds_by_the_wall_alone, faults_reset),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

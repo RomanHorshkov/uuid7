@@ -1536,6 +1536,56 @@ static void test_restart_an_hour_behind_the_store_starts(void** state)
     }
 }
 
+/**
+ * @brief With both clocks frozen after a fresh reservation the reference is the wall clock: a runaway is refused one past the bound,
+ * and a wall clock stepped forward lifts the bound by the step (the wall clock wins the reference).
+ *
+ * @verifies UUID7-SRS-041
+ */
+static void test_runaway_refused_with_clocks_frozen(void** state)
+{
+    (void)state;
+    reset_state();
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS, TEST_MONO0_MS);
+
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    assert_int_equal(uuid7_gen(uuid), 0); /* anchored at T0 */
+    const uint64_t bound_ms = TEST_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS;
+    assert_int_equal(uuid7_test_set_state(bound_ms, 0x0FFEu), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(uuid7_gen(uuid), -3); /* no real time has passed */
+
+    wall_step(INT64_C(2));                 /* the wall clock steps 2 ms forward, the monotonic clock does not */
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(extract_ms(uuid), bound_ms + 1u);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(uuid7_gen(uuid), 0); /* (bound + 1, 2) */
+    assert_int_equal(extract_seq(uuid), 2u);
+}
+
+/**
+ * @brief A monotonic reading that would put the reference outside the 48-bit field (a monotonic clock gone back past its anchor, which
+ * CLOCK_MONOTONIC never does) is not trusted: the bound is the wall clock alone.
+ *
+ * @verifies UUID7-SRS-041
+ */
+static void test_monotonic_clock_gone_back_is_not_trusted(void** state)
+{
+    (void)state;
+    reset_state();
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(1000u, TEST_MONO0_MS);
+
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    assert_int_equal(uuid7_gen(uuid), 0);                             /* anchored: 1000 - TEST_MONO0_MS, modulo 2^64 */
+    atomic_store_explicit(&g_fake_mono_ms, 0u, memory_order_relaxed); /* the monotonic clock goes back past it */
+    const uint64_t bound_ms = 1000u + (uint64_t)UUID7_MAX_AHEAD_MS;
+    assert_int_equal(uuid7_test_set_state(bound_ms, 0x0FFEu), 0);
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(uuid7_gen(uuid), -3);
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1575,6 +1625,8 @@ int main(void)
         cmocka_unit_test(test_wall_clock_steps_stop_no_write),
         cmocka_unit_test(test_runaway_refused_after_step_back),
         cmocka_unit_test(test_restart_an_hour_behind_the_store_starts),
+        cmocka_unit_test(test_runaway_refused_with_clocks_frozen),
+        cmocka_unit_test(test_monotonic_clock_gone_back_is_not_trusted),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);
