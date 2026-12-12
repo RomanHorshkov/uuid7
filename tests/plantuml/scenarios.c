@@ -23,18 +23,33 @@
 
 #include <cmocka.h>
 
-/* A realistic wall clock (2026-10-10 12:00:00.000 UTC) keeps the diagrams readable and stable. */
-#define SD_T0_MS UINT64_C(1791633600000)
+/* A realistic wall clock (2026-10-10 12:00:00.000 UTC) keeps the diagrams readable and stable; the monotonic clock two hours after boot. */
+#define SD_T0_MS    UINT64_C(1791633600000)
+#define SD_MONO0_MS UINT64_C(7200000)
+#define SD_HOUR_MS  UINT64_C(3600000)
 
-/* Starts a scenario: clean generator, the trace's clock and RNG installed, the diagram open. */
+/* Starts a scenario: clean generator, the trace's clocks and RNG installed, the diagram open. */
 static void sd_start(const char* name, const char* title, uint64_t clock_ms)
 {
     uuid7_test_reset_state();
     atomic_store(&g_puml.rng_fail, 0);
     atomic_store(&g_puml.rng_counter, 0x10u);
     PUML_SET_CLOCK(clock_ms);
+    PUML_SET_MONO(SD_MONO0_MS);
     uuid7_test_set_time_fn(puml_clock);
+    uuid7_test_set_mono_fn(puml_mono);
     assert_int_equal(PUML_BEGIN(name, title), 0);
+}
+
+/* A process restart inside a scenario: the generator's state and hooks reset, the trace's clocks installed again (same boot: the
+ * monotonic clock goes on). */
+static void sd_restart(uint64_t clock_ms)
+{
+    puml_line("C -> L : <<test seam>> uuid7_test_reset_state()");
+    uuid7_test_reset_state();
+    uuid7_test_set_time_fn(puml_clock);
+    uuid7_test_set_mono_fn(puml_mono);
+    PUML_SET_CLOCK(clock_ms);
 }
 
 /* Builds a valid floor identifier (version 7, variant 0b10, zero tail) for (ms, seq). */
@@ -211,10 +226,7 @@ static void sd_restart_with_floor(void** state)
     PUML_NOTE("C", "the caller stores the newest key\n(ms=%llu, seq=%u)", (unsigned long long)puml_id_ms(stored), puml_id_seq(stored));
 
     PUML_DIVIDER("process restart; the restored host clock is 2 s behind");
-    puml_line("C -> L : <<test seam>> uuid7_test_reset_state()");
-    uuid7_test_reset_state();
-    uuid7_test_set_time_fn(puml_clock);
-    PUML_SET_CLOCK(SD_T0_MS - 2000u);
+    sd_restart(SD_T0_MS - 2000u);
 
     assert_int_equal(PUML_INIT(puml_rng, NULL), 0);
     assert_int_equal(PUML_RAISE_FLOOR(stored), 0);
@@ -249,8 +261,9 @@ static void sd_abuse_bounds(void** state)
     assert_int_equal(PUML_RAISE_FLOOR(floor_id), -4);
     PUML_NOTE("L", "dated beyond now + UUID7_MAX_AHEAD_MS (%u ms):\nrefused, state untouched", (unsigned)UUID7_MAX_AHEAD_MS);
 
-    sd_floor(floor_id, SD_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 4094u);
-    assert_int_equal(PUML_RAISE_FLOOR(floor_id), 0);
+    puml_line("C -> L : <<test seam>> uuid7_test_set_state(ms=%llu, seq=4094)", (unsigned long long)(SD_T0_MS + UUID7_MAX_AHEAD_MS));
+    assert_int_equal(uuid7_test_set_state(SD_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS, 4094u), 0);
+    PUML_NOTE("C", "a caller that ran the sequence away,\nparked at the bound");
 
     uint8_t id[UUID7_SIZE_BYTES];
     assert_int_equal(PUML_GEN(id), 0);
@@ -261,9 +274,52 @@ static void sd_abuse_bounds(void** state)
 
     PUML_DIVIDER("1 ms later");
     PUML_SET_CLOCK(SD_T0_MS + 1u);
+    PUML_SET_MONO(SD_MONO0_MS + 1u);
     assert_int_equal(PUML_GEN(id), 0);
     assert_int_equal(puml_id_ms(id), SD_T0_MS + (uint64_t)UUID7_MAX_AHEAD_MS + 1u);
     assert_int_equal(puml_id_seq(id), 0u);
+    PUML_END();
+}
+
+/**
+ * @brief The wall clock steps back an hour, then the process restarts before it has caught up: writes go on, dated ahead of the wall
+ * clock by the step, and the restart takes the stored floor.
+ *
+ * @verifies UUID7-SRS-007 UUID7-SRS-016 UUID7-SRS-041
+ */
+static void sd_clock_steps_back_an_hour(void** state)
+{
+    (void)state;
+    sd_start("sd_clock_steps_back_an_hour", "The wall clock steps back an hour", SD_T0_MS);
+    assert_int_equal(PUML_SET_RNG(puml_rng), 0);
+
+    uint8_t id[UUID7_SIZE_BYTES];
+    assert_int_equal(PUML_GEN(id), 0);
+    assert_int_equal(puml_id_ms(id), SD_T0_MS);
+    PUML_NOTE("L", "a fresh reservation anchors the reference:\nthe wall clock and the monotonic clock of that moment");
+
+    PUML_DIVIDER("250 ms later the wall clock steps back an hour (an RTC kept in local time, a chrony step at boot)");
+    PUML_SET_CLOCK(SD_T0_MS - SD_HOUR_MS + 250u);
+    PUML_SET_MONO(SD_MONO0_MS + 250u);
+    assert_int_equal(PUML_GEN(id), 0);
+    assert_int_equal(puml_id_ms(id), SD_T0_MS);
+    assert_int_equal(puml_id_seq(id), 1u);
+    PUML_NOTE("L",
+              "the logical clock is an hour ahead of the wall clock\nbut not of the reference (the anchor + 250 ms):\nno refusal; "
+              "the identifier is dated an hour ahead\nof the wall clock until it catches up (the price)");
+
+    PUML_DIVIDER("the process restarts before the wall clock has caught up");
+    uint8_t stored[UUID7_SIZE_BYTES];
+    memcpy(stored, id, sizeof(stored));
+    sd_restart(SD_T0_MS - SD_HOUR_MS + 500u);
+    PUML_SET_MONO(SD_MONO0_MS + 500u);
+    assert_int_equal(PUML_INIT(puml_rng, NULL), 0);
+    assert_int_equal(PUML_RAISE_FLOOR(stored), 0);
+    PUML_NOTE("L", "the stored floor is an hour ahead of the wall clock:\ntaken (within the floor's bound), and it anchors the reference");
+    assert_int_equal(PUML_GEN(id), 0);
+    assert_true(memcmp(stored, id, UUID7_SIZE_BYTES) < 0);
+    assert_int_equal(puml_id_ms(id), SD_T0_MS);
+    assert_int_equal(puml_id_seq(id), 2u);
     PUML_END();
 }
 
@@ -399,7 +455,7 @@ int main(void)
     const struct CMUnitTest tests[] = {
         cmocka_unit_test(sd_generate_one),          cmocka_unit_test(sd_same_millisecond),   cmocka_unit_test(sd_clock_backwards),
         cmocka_unit_test(sd_entropy_failure),       cmocka_unit_test(sd_restart_with_floor), cmocka_unit_test(sd_abuse_bounds),
-        cmocka_unit_test(sd_concurrent_generation), cmocka_unit_test(sd_configuration),
+        cmocka_unit_test(sd_concurrent_generation), cmocka_unit_test(sd_configuration),      cmocka_unit_test(sd_clock_steps_back_an_hour),
     };
     return cmocka_run_group_tests(tests, NULL, NULL);
 }

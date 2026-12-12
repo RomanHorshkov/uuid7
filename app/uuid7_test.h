@@ -34,7 +34,7 @@ extern "C"
  *****************************************************************************************************************************************
  */
 
-/** @brief Deterministic clock hook: the ms timestamp uuid7_gen() should use. @ingroup uuid7_cmp_hooks */
+/** @brief Deterministic clock hook: the ms reading the library takes instead of a system clock. @ingroup uuid7_cmp_hooks */
 typedef uint64_t (*uuid7_time_fn_t)(void);
 
 /*****************************************************************************************************************************************
@@ -44,6 +44,26 @@ typedef uint64_t (*uuid7_time_fn_t)(void);
 
 /** @brief Install (or clear, with NULL) the test clock. @param fn the clock, or NULL. @return 0. @ingroup uuid7_cmp_hooks */
 int uuid7_test_set_time_fn(uuid7_time_fn_t fn);
+
+/**
+ * @brief Install (or clear, with NULL) the test monotonic clock: the elapsed-time reading taken instead of CLOCK_MONOTONIC.
+ * @param fn the clock, or NULL.
+ * @return 0.
+ * @ingroup uuid7_cmp_hooks
+ */
+int uuid7_test_set_mono_fn(uuid7_time_fn_t fn);
+
+/**
+ * @brief Park the reservation state at (@p ms, @p seq) directly: no bound, no floor, the reference left as it is.
+ *
+ * For the tests of the run-ahead bound, which need the logical clock far ahead of the wall clock without the floor's own effects.
+ *
+ * @param ms the logical millisecond.
+ * @param seq the last reserved sequence of that millisecond (0..4095).
+ * @return 0.
+ * @ingroup uuid7_cmp_hooks
+ */
+int uuid7_test_set_state(uint64_t ms, uint16_t seq);
 
 /**
  * @brief Force the built-in default RNG to fail (enable != 0) or succeed.

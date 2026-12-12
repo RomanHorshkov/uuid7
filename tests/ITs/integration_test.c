@@ -56,6 +56,11 @@
 #define TEST_MT_THREADS                   16u
 #define TEST_MT_UUIDS_PER_THREAD          100000u
 #define TEST_HEAVY_SINGLE_THREAD_UUIDS    1000000u
+#define TEST_T0_MS                        UINT64_C(1791633600000) /* 2026-10-10 12:00:00.000 UTC */
+#define TEST_MONO0_MS                     UINT64_C(7200000)       /* the monotonic clock after two hours up */
+#define TEST_TICK_MS                      250u                    /* one write every 250 ms, as the night's chaos row */
+#define TEST_CATCH_UP_MS                  30000u                  /* how long a step row runs after the wall caught up */
+#define TEST_HOUR_MS                      UINT64_C(3600000)
 
 /*
  * Deterministic scripted RNG
@@ -85,6 +90,7 @@ typedef struct thread_ctx
 static scripted_rng_ctx_t g_rng_ctx;
 static _Atomic uint32_t   g_fast_rng_state = 0x12345678u;
 static _Atomic uint64_t   g_fake_time_ms   = 0;
+static _Atomic uint64_t   g_fake_mono_ms   = 0;
 static _Atomic uint32_t   g_time_flip      = 0;
 
 /*
@@ -199,6 +205,37 @@ static void set_fake_time(uint64_t ms)
 }
 
 /*
+ * fake_mono_now(), clocks_start(), clocks_advance(), wall_step()
+ * ---------------------------------------------------------------
+ * The test monotonic clock beside the test wall clock: real time passing moves both (clocks_advance), a clock step moves the wall
+ * alone (wall_step), as chrony's step, `date -s` or the chaos row's shim do.
+ */
+static uint64_t fake_mono_now(void)
+{
+    return atomic_load_explicit(&g_fake_mono_ms, memory_order_relaxed);
+}
+
+static void clocks_start(uint64_t wall_ms, uint64_t mono_ms)
+{
+    set_fake_time(wall_ms);
+    atomic_store_explicit(&g_fake_mono_ms, mono_ms, memory_order_relaxed);
+    uuid7_test_set_time_fn(fake_time_now);
+    uuid7_test_set_mono_fn(fake_mono_now);
+}
+
+static void clocks_advance(uint64_t ms)
+{
+    atomic_fetch_add_explicit(&g_fake_time_ms, ms, memory_order_relaxed);
+    atomic_fetch_add_explicit(&g_fake_mono_ms, ms, memory_order_relaxed);
+}
+
+static void wall_step(int64_t ms)
+{
+    const uint64_t wall = atomic_load_explicit(&g_fake_time_ms, memory_order_relaxed);
+    set_fake_time(ms < 0 ? wall - (uint64_t)(-ms) : wall + (uint64_t)ms);
+}
+
+/*
  * UUID decoding helpers
  * ---------------------
  * These helpers inspect the binary UUID layout emitted by the library.
@@ -262,6 +299,7 @@ static void reset_state(void)
     memset(&g_rng_ctx, 0, sizeof(g_rng_ctx));
     atomic_store_explicit(&g_fast_rng_state, 0x12345678u, memory_order_relaxed);
     atomic_store_explicit(&g_fake_time_ms, 0, memory_order_relaxed);
+    atomic_store_explicit(&g_fake_mono_ms, 0, memory_order_relaxed);
     atomic_store_explicit(&g_time_flip, 0, memory_order_relaxed);
 }
 
@@ -881,7 +919,8 @@ static void test_raise_floor_orders_after_import(void** state)
  * @brief Abuse bound: generation refuses to run more than UUID7_MAX_AHEAD_MS ahead of the wall clock.
  *
  * With the wall clock frozen, the generator may borrow logical milliseconds only up to UUID7_MAX_AHEAD_MS past it. Park the state
- * exactly at the bound (sequence one short of exhaustion), prove the last in-bound id is minted, then prove the next reservation —
+ * exactly at the bound (sequence one short of exhaustion; through the test seam, so no floor is involved), prove the last in-bound id
+ * is minted, then prove the next reservation —
  * which would need bound+1 — is refused with -3 and leaves the state untouched. Advancing the wall clock by one millisecond lifts the
  * bound by one and the refused reservation succeeds.
  *
@@ -896,12 +935,10 @@ static void test_gen_refuses_beyond_ahead_bound(void** state)
     uuid7_test_set_time_fn(fake_time_now);
 
     const uint64_t bound_ms = 1000u + (uint64_t)UUID7_MAX_AHEAD_MS;
-    uint8_t        floor_uuid[UUID7_SIZE_BYTES];
-    build_valid_uuid7(floor_uuid, bound_ms, 0x0FFEu); /* exactly AT the bound: allowed */
-    assert_int_equal(uuid7_raise_floor(floor_uuid), 0);
+    assert_int_equal(uuid7_test_set_state(bound_ms, 0x0FFEu), 0); /* parked exactly AT the bound: allowed */
 
     uint8_t uuid[UUID7_SIZE_BYTES] = {0};
-    assert_int_equal(uuid7_gen(uuid), 0); /* last in-bound reservation      */
+    assert_int_equal(uuid7_gen(uuid), 0);                         /* last in-bound reservation      */
     assert_int_equal(extract_ms(uuid), bound_ms);
     assert_int_equal(extract_seq(uuid), 0x0FFFu);
 
@@ -1300,6 +1337,205 @@ static void test_raise_floor_rejects_invalid(void** state)
     assert_int_equal(extract_seq(uuid), 0u);
 }
 
+/*
+ * The wall clock steps while writes go on
+ * ---------------------------------------
+ * One row per step, walked by step_walk(): a second of writes, then the wall clock is stepped by step_ms while the monotonic clock is
+ * not (chrony's step, `date -s`, the chaos row's shim), then one identifier every TEST_TICK_MS of real time until the wall clock has
+ * caught up with the last identifier and run TEST_CATCH_UP_MS past it.
+ */
+typedef struct step_row
+{
+    const char* name;    /* what the row does to the wall clock */
+    int64_t     step_ms; /* the step: negative is back */
+} step_row_t;
+
+typedef struct step_result
+{
+    size_t   calls;       /* uuid7_gen() calls after the step */
+    size_t   refused;     /* of them, refused */
+    size_t   disordered;  /* identifiers that did not sort after the one before */
+    int      first_rc;    /* the first call after the step */
+    uint64_t first_ahead; /* how far that identifier is dated ahead of the wall clock */
+    uint64_t last_ms;     /* the last identifier's millisecond */
+    uint64_t last_wall;   /* the wall clock at that call */
+} step_result_t;
+
+static const step_row_t g_step_rows[] = {
+    {"back 1 s", -INT64_C(1000)},
+    {"back 20 s", -INT64_C(20000)},
+    {"back 1 h", -(int64_t)TEST_HOUR_MS},
+    {"forward 20 s", INT64_C(20000)},
+};
+
+static void step_walk(const step_row_t* row, step_result_t* out)
+{
+    reset_state();
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS, TEST_MONO0_MS);
+    memset(out, 0, sizeof(*out));
+
+    uint8_t prev[UUID7_SIZE_BYTES] = {0};
+    uint8_t cur[UUID7_SIZE_BYTES]  = {0};
+    for(size_t i = 0; i < 4u; ++i)
+    {
+        assert_int_equal(uuid7_gen(prev), 0);
+        clocks_advance(TEST_TICK_MS);
+    }
+    wall_step(row->step_ms);
+
+    const uint64_t back = row->step_ms < 0 ? (uint64_t)(-row->step_ms) : 0u;
+    for(uint64_t t = 0; t <= back + TEST_CATCH_UP_MS; t += TEST_TICK_MS)
+    {
+        const uint64_t wall = fake_time_now();
+        const int      rc   = uuid7_gen(cur);
+        if(out->calls++ == 0u)
+        {
+            out->first_rc    = rc;
+            out->first_ahead = (rc == 0 && extract_ms(cur) > wall) ? extract_ms(cur) - wall : 0u;
+        }
+        if(rc != 0)
+        {
+            out->refused++;
+        }
+        else
+        {
+            if(memcmp(prev, cur, UUID7_SIZE_BYTES) >= 0) out->disordered++;
+            memcpy(prev, cur, UUID7_SIZE_BYTES);
+            out->last_ms   = extract_ms(cur);
+            out->last_wall = wall;
+        }
+        clocks_advance(TEST_TICK_MS);
+    }
+}
+
+/**
+ * @brief A wall clock stepped back 1 s, 20 s or an hour, or forward 20 s, stops no write: every call succeeds and sorts after the one
+ * before.
+ *
+ * After a step back the identifiers keep the logical millisecond, so they are dated ahead of the wall clock by the step (less the real
+ * time since the last identifier): the price, said in uuid7.h. Once the wall clock passes the logical clock they are dated by it again,
+ * not by the reference the bound uses. Each row's counts are printed before the asserts, so a red run shows every row.
+ *
+ * @verifies UUID7-SRS-007 UUID7-SRS-006 UUID7-SRS-041
+ */
+static void test_wall_clock_steps_stop_no_write(void** state)
+{
+    (void)state;
+    enum
+    {
+        ROWS = sizeof(g_step_rows) / sizeof(g_step_rows[0])
+    };
+    step_result_t res[ROWS];
+    for(size_t r = 0; r < (size_t)ROWS; ++r)
+    {
+        step_walk(&g_step_rows[r], &res[r]);
+        print_message(
+            "step %-12s: %zu calls, %zu refused (%llu ms of refusals), %zu out of order; first call %d, %llu ms ahead of the "
+            "wall; last id %lld ms from the wall\n",
+            g_step_rows[r].name, res[r].calls, res[r].refused, (unsigned long long)(res[r].refused * TEST_TICK_MS), res[r].disordered,
+            res[r].first_rc, (unsigned long long)res[r].first_ahead, (long long)(res[r].last_ms - res[r].last_wall));
+    }
+    for(size_t r = 0; r < (size_t)ROWS; ++r)
+    {
+        const uint64_t back = g_step_rows[r].step_ms < 0 ? (uint64_t)(-g_step_rows[r].step_ms) : 0u;
+        assert_int_equal(res[r].refused, 0u);
+        assert_int_equal(res[r].disordered, 0u);
+        assert_int_equal(res[r].first_rc, 0);
+        assert_int_equal(res[r].first_ahead, back ? back - TEST_TICK_MS : 0u);
+        assert_int_equal(res[r].last_ms, res[r].last_wall);
+    }
+}
+
+/**
+ * @brief A caller that runs the sequence away is still refused after a step back, against the reference: the wall clock of the last
+ * fresh reservation plus the monotonic time elapsed since, plus UUID7_MAX_AHEAD_MS. A millisecond of real time lifts the bound by one,
+ * although the wall clock is 15 s behind; a refusal moves neither the state nor the reference.
+ *
+ * @verifies UUID7-SRS-041 UUID7-SRS-100
+ */
+static void test_runaway_refused_after_step_back(void** state)
+{
+    (void)state;
+    reset_state();
+    assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+    clocks_start(TEST_T0_MS, TEST_MONO0_MS);
+
+    uint8_t uuid[UUID7_SIZE_BYTES] = {0};
+    assert_int_equal(uuid7_gen(uuid), 0);                         /* a fresh reservation at T0 */
+    wall_step(-INT64_C(20000));                                   /* the wall clock steps back 20 s */
+    clocks_advance(5000u);                                        /* 5 s later: the reference is T0 + 5 s, the wall T0 - 15 s */
+
+    const uint64_t bound_ms = TEST_T0_MS + 5000u + (uint64_t)UUID7_MAX_AHEAD_MS;
+    assert_int_equal(uuid7_test_set_state(bound_ms, 0x0FFEu), 0); /* a runaway, parked at the bound */
+    assert_int_equal(uuid7_gen(uuid), 0);                         /* the last pair within it */
+    assert_int_equal(extract_ms(uuid), bound_ms);
+    assert_int_equal(extract_seq(uuid), 0x0FFFu);
+
+    memset(uuid, 0xAA, sizeof(uuid));
+    assert_int_equal(uuid7_gen(uuid), -3); /* the next pair needs the bound + 1 */
+    assert_int_equal(uuid7_gen(uuid), -3); /* nothing moved */
+    for(size_t i = 0; i < UUID7_SIZE_BYTES; ++i)
+    {
+        assert_int_equal(uuid[i], 0xAAu);
+    }
+
+    clocks_advance(1u); /* one millisecond of real time */
+    assert_int_equal(uuid7_gen(uuid), 0);
+    assert_int_equal(extract_ms(uuid), bound_ms + 1u);
+    assert_int_equal(extract_seq(uuid), 0u);
+}
+
+/**
+ * @brief A restart on a host whose clock is an hour behind the newest stored identifier starts: the floor is imported, by
+ * uuid7_raise_floor() and by uuid7_init(), and twenty seconds of writes go on after it, in order, none refused.
+ *
+ * @verifies UUID7-SRS-016 UUID7-SRS-017
+ */
+static void test_restart_an_hour_behind_the_store_starts(void** state)
+{
+    (void)state;
+    uint8_t stored[UUID7_SIZE_BYTES];
+    build_valid_uuid7(stored, TEST_T0_MS, 7u);
+
+    for(int via_init = 0; via_init < 2; ++via_init)
+    {
+        reset_state(); /* the restart */
+        clocks_start(TEST_T0_MS - TEST_HOUR_MS, TEST_MONO0_MS);
+        if(via_init)
+        {
+            assert_int_equal(uuid7_init(zero_rng, stored), 0);
+        }
+        else
+        {
+            assert_int_equal(uuid7_set_rng_func(zero_rng), 0);
+            assert_int_equal(uuid7_raise_floor(stored), 0);
+        }
+
+        uint8_t prev[UUID7_SIZE_BYTES];
+        uint8_t cur[UUID7_SIZE_BYTES] = {0};
+        memcpy(prev, stored, sizeof(prev));
+        size_t refused = 0, disordered = 0;
+        for(uint64_t t = 0; t < 20000u; t += TEST_TICK_MS)
+        {
+            if(uuid7_gen(cur) != 0)
+            {
+                refused++;
+            }
+            else
+            {
+                if(memcmp(prev, cur, UUID7_SIZE_BYTES) >= 0) disordered++;
+                memcpy(prev, cur, sizeof(prev));
+            }
+            clocks_advance(TEST_TICK_MS);
+        }
+        assert_int_equal(refused, 0u);
+        assert_int_equal(disordered, 0u);
+        assert_int_equal(extract_ms(prev), TEST_T0_MS); /* dated after the floor, not by the wall clock an hour behind */
+        assert_int_equal(extract_seq(prev), 7u + (20000u / TEST_TICK_MS));
+    }
+}
+
 int main(void)
 {
     const struct CMUnitTest tests[] = {
@@ -1336,6 +1572,9 @@ int main(void)
         cmocka_unit_test(test_init_installs_rng_before_import),
         cmocka_unit_test(test_concurrent_rng_swap),
         cmocka_unit_test(test_raise_floor_rejects_invalid),
+        cmocka_unit_test(test_wall_clock_steps_stop_no_write),
+        cmocka_unit_test(test_runaway_refused_after_step_back),
+        cmocka_unit_test(test_restart_an_hour_behind_the_store_starts),
     };
 
     return cmocka_run_group_tests(tests, NULL, NULL);

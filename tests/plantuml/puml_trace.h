@@ -5,8 +5,8 @@
  *
  * A scenario opens its diagram with PUML_BEGIN(), calls the library through PUML_GEN(), PUML_INIT(), PUML_RAISE_FLOOR(),
  * PUML_SET_RNG() and PUML_CLOCK_FAILURES(), adds PUML_NOTE(), PUML_DIVIDER() and PUML_GROUP() for what the reader should see, and
- * closes it with PUML_END(). The clock and the RNG the library calls back are the trace's own (puml_clock(), puml_rng()), so the
- * diagram shows the order in which the library uses them. Files land in $UUID7_PUML_DIR, default build/ecss/puml, relative to the
+ * closes it with PUML_END(). The clocks and the RNG the library calls back are the trace's own (puml_clock(), puml_mono(), puml_rng()),
+ * so the diagram shows the order in which the library uses them. Files land in $UUID7_PUML_DIR, default build/ecss/puml, relative to the
  * directory the suite runs from (the repository root under kyr-build).
  *
  * @author  Roman Horshkov <https://github.com/RomanHorshkov>
@@ -35,6 +35,7 @@ typedef struct puml_trace
     FILE*            f;             /**< The open .puml file, NULL outside a scenario. */
     _Atomic int      quiet;         /**< Non-zero: callbacks do not trace (worker threads). */
     _Atomic uint64_t clock_ms;      /**< What puml_clock() returns. */
+    _Atomic uint64_t mono_ms;       /**< What puml_mono() returns. */
     _Atomic int      rng_fail;      /**< Non-zero: puml_rng() fails. */
     _Atomic uint32_t rng_counter;   /**< Next byte value puml_rng() emits. */
     _Atomic uint32_t events;        /**< Callback order counter. */
@@ -144,6 +145,18 @@ static inline uint64_t puml_clock(void)
     if(!atomic_load(&g_puml.quiet))
     {
         puml_line("L -> K : now()");
+        puml_line("K --> L : %llu ms", (unsigned long long)t);
+    }
+    return t;
+}
+
+/** @brief The test monotonic clock the library reads through uuid7_test_set_mono_fn(): traced unless quiet. */
+static inline uint64_t puml_mono(void)
+{
+    const uint64_t t = atomic_load(&g_puml.mono_ms);
+    if(!atomic_load(&g_puml.quiet))
+    {
+        puml_line("L -> K : monotonic()");
         puml_line("K --> L : %llu ms", (unsigned long long)t);
     }
     return t;
@@ -280,6 +293,7 @@ static inline uint64_t puml_clock_failures(void)
 #define PUML_GROUP(kind, text)  puml_line("%s %s", (kind), (text))
 #define PUML_GROUP_END()        puml_line("end")
 #define PUML_SET_CLOCK(ms)      atomic_store(&g_puml.clock_ms, (uint64_t)(ms))
+#define PUML_SET_MONO(ms)       atomic_store(&g_puml.mono_ms, (uint64_t)(ms))
 #define PUML_QUIET(on)          atomic_store(&g_puml.quiet, (on) ? 1 : 0)
 
 #endif /* UUID7_PUML_TRACE_H */

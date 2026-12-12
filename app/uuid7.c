@@ -360,12 +360,26 @@ static _Atomic uint64_t g_clock_failures = 0;
 
 /** @brief Test clock installed by uuid7_test_set_time_fn(); NULL selects CLOCK_REALTIME. @ingroup uuid7_cmp_hooks */
 static _Atomic(uuid7_time_fn_t) g_uuid_time_func = NULL;
+/** @brief Test monotonic clock installed by uuid7_test_set_mono_fn(); NULL selects CLOCK_MONOTONIC. @ingroup uuid7_cmp_hooks */
+static _Atomic(uuid7_time_fn_t) g_uuid_mono_func = NULL;
 /** @brief Non-zero forces the built-in RNG to fail (uuid7_test_set_default_rng_fail()). @ingroup uuid7_cmp_hooks */
 static _Atomic int g_force_rng_fail              = 0;
 
 int uuid7_test_set_time_fn(uuid7_time_fn_t fn)
 {
     atomic_store_explicit(&g_uuid_time_func, fn, memory_order_release);
+    return 0;
+}
+
+int uuid7_test_set_mono_fn(uuid7_time_fn_t fn)
+{
+    atomic_store_explicit(&g_uuid_mono_func, fn, memory_order_release);
+    return 0;
+}
+
+int uuid7_test_set_state(uint64_t ms, uint16_t seq)
+{
+    atomic_store_explicit(&g_v7_state, V7_PACK(ms, seq), memory_order_release);
     return 0;
 }
 
@@ -380,6 +394,7 @@ void uuid7_test_reset_state(void)
     atomic_store_explicit(&g_v7_state, 0, memory_order_release);
     atomic_store_explicit(&g_uuid_rng_func, NULL, memory_order_release);
     atomic_store_explicit(&g_uuid_time_func, NULL, memory_order_release);
+    atomic_store_explicit(&g_uuid_mono_func, NULL, memory_order_release);
     atomic_store_explicit(&g_force_rng_fail, 0, memory_order_release);
 }
 #endif
