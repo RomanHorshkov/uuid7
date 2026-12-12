@@ -6,6 +6,8 @@ function uuid7_clock_failure_count returns uint64_t params 0 ()
 function uuid7_gen returns int params 1 (void *)
 function uuid7_init returns int params 2 (uuid7_rng_function_t, const void *)
 function uuid7_raise_floor returns int params 1 (const void *)
+function uuid7_raise_floor_within returns int params 3 (const void *, uint64_t, uint64_t *)
 function uuid7_set_rng_func returns int params 1 (uuid7_rng_function_t)
+constant UUID7_FLOOR_MAX_AHEAD_MS 86400000
 constant UUID7_MAX_AHEAD_MS 10000
 constant UUID7_SIZE_BYTES 16

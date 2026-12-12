@@ -9,7 +9,7 @@ which one other repositories need, are in the platform's `docs/TEST_AND_DEMO.md`
 
 | | |
 |---|---|
-| Version | `VERSION` (1.1.5 today). A version is its own commit: `VERSION` and the README's `History:` line. |
+| Version | `VERSION` (1.2.0 today). A version is its own commit: `VERSION` and the README's `History:` line. |
 | Pipeline | `./utils/run_pipeline.sh` from the repository's root: the pinned kyr-build's (3.2.0) `share/pipeline.sh`, GREEN only when no stage failed; its stage `reproducible` (`utils/check_reproducible.sh`) builds the debs again in a fresh clone of the commit and wants the same `SHA256SUMS`. |
 | Release build | `./utils/deps.sh sysroot`, then `build/sysroot/share/kyr-build/build_root.sh enter --offline -- ./utils/build_deb.sh`, in two clean clones of the commit; `build/debs/SHA256SUMS` and every `.buildinfo` must be equal. |
 | What a release holds | `libuuid7_<version>_amd64.deb`, `libuuid7-dev_<version>_amd64.deb`, one `.buildinfo` per deb, `SHA256SUMS` |
